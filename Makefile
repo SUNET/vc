@@ -131,7 +131,7 @@ comma                   := ,
 	zk-native-lib zk-native-lib-staged zk-native-lib-ensure \
 	zk-native-lib-vega zk-native-lib-vega-staged zk-native-lib-vega-ensure \
 	_check-native-host \
-	check-protoc diagram install-tools clean-apt-cache vscode vendor-js update formatting \
+	check-protoc diagram install-tools mcp-status clean-apt-cache vscode vendor-js update formatting \
 	gh-install gh-auth \
 	gosec staticcheck vulncheck \
 	test-pkcs11 test-apigw-integration \
@@ -1277,6 +1277,9 @@ install-tools: ## Install required development tools
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
 	go install github.com/suzuki-shunsuke/pinact/v3/cmd/pinact@latest
+
+mcp-status: ## Show running gopls MCP server processes
+	@pgrep -af '[g]opls mcp' || { echo "MCP server not running"; exit 1; }
 
 clean-apt-cache: ## Clean apt cache
 	$(info Cleaning apt cache)
