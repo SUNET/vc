@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/SUNET/vc/internal/verifier/apiv1"
@@ -69,16 +70,21 @@ func (s *Service) endpointAuthorize(ctx context.Context, c *gin.Context) (any, e
 		span.SetStatus(codes.Error, err.Error())
 		s.log.Error(err, "Authorization failed")
 
-		// Return error to redirect_uri if possible
-		if request.RedirectURI != "" && request.State != "" {
+		// Only redirect once the redirect_uri was matched to the client.
+		if request.RedirectURI != "" && request.State != "" && !errors.Is(err, apiv1.ErrUntrustedRedirect) {
 			// Use the actual OAuth error code if available
 			errorCode := "server_error"
 			if oauthErr, ok := errors.AsType[*apiv1.OAuthError](err); ok {
 				errorCode = oauthErr.ErrorCode
 			}
-			errorURL := request.RedirectURI + "?error=" + errorCode + "&state=" + request.State
-			c.Redirect(http.StatusFound, errorURL)
-			return nil, nil
+			if errorURL, parseErr := url.Parse(request.RedirectURI); parseErr == nil {
+				q := errorURL.Query()
+				q.Set("error", errorCode)
+				q.Set("state", request.State)
+				errorURL.RawQuery = q.Encode()
+				c.Redirect(http.StatusFound, errorURL.String())
+				return nil, nil
+			}
 		}
 
 		c.AbortWithStatus(http.StatusInternalServerError)

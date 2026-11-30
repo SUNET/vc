@@ -1373,7 +1373,7 @@ func TestAuthorize_FullFlow(t *testing.T) {
 			if tt.expectError {
 				assert.Error(t, err)
 				if tt.expectedError != nil {
-					assert.Equal(t, tt.expectedError, err)
+					assert.ErrorIs(t, err, tt.expectedError)
 				}
 				assert.Nil(t, resp)
 			} else {
