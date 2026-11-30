@@ -87,7 +87,7 @@ func (s *Service) endpointAuthorize(ctx context.Context, c *gin.Context) (any, e
 			}
 		}
 
-		c.AbortWithStatus(http.StatusInternalServerError)
+		c.AbortWithStatus(apiv1.GetHTTPStatus(err))
 		return nil, nil
 	}
 
