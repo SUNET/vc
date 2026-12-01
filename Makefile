@@ -61,10 +61,6 @@ else
 GOBUILD_PREREQ          :=
 endif
 
-# Release Guard Configuration
-_RELEASE_MODE           ?=
-RESERVED_TAGS           := latest testing demo dev
-
 # `zknative` cgo build tag: verifier only (zk-cred-longfellow + zk-cred-vega).
 # `bbsnative` cgo build tag: pkg/bbs's zk-cred-bbs backend, set by every
 # vc build and test. Without it pkg/bbs is a stub, so third parties that
@@ -131,9 +127,7 @@ comma                   := ,
 	zk-native-lib zk-native-lib-staged zk-native-lib-ensure \
 	zk-native-lib-vega zk-native-lib-vega-staged zk-native-lib-vega-ensure \
 	_check-native-host \
-	check-protoc diagram install-tools mcp-status clean-apt-cache vscode vendor-js update formatting \
-	gh-install gh-auth \
-	gosec staticcheck vulncheck \
+	check-protoc diagram install-tools mcp-status clean-apt-cache vscode vendor-js \
 	test-pkcs11 test-apigw-integration \
 	test-wallet test-wallet-vci test-wallet-vp test-wallet-e2e test-wallet-stack \
 	test-wallet-stack-vci test-wallet-stack-vp test-wallet-stack-e2e test-wallet-stack-security \
@@ -144,8 +138,7 @@ comma                   := ,
 	oidc-conformance-setup oidc-conformance-stop oidc-conformance-clean \
 	oidc-conformance-test oidc-conformance-test-vci oidc-conformance-test-vp oidc-conformance-test-oidc \
 	oidc-conformance-status \
-	_check-reserved-tag \
-	release release-prod release-demo check_current_branch _promote \
+	check_current_branch \
 	release-check-issuer-jwks \
 	release-jwt-issuer build-jwt-issuer \
 	release-tsl-checker build-tsl-checker \
@@ -228,27 +221,6 @@ help: ## Show this help message
 define docker-tag
 $(DOCKER_REGISTRY)/$1:$2
 endef
-
-# ==============================================================================
-# Reserved Tag Guard
-# ==============================================================================
-# Prevents reserved Docker tags from being used outside of release targets.
-# Reserved: semver (vX.Y.Z), latest, testing, demo, dev.
-# Only 'make release', 'make release-prod', and 'make release-demo' may use them.
-
-_check-reserved-tag:
-ifneq ($(_RELEASE_MODE),1)
-	@for val in "$(VERSION)" "$(NEWTAG)"; do \
-		if echo "$$val" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$'; then \
-			echo "Error: '$$val' is a reserved semver tag. Use 'make release', 'make release-prod', or 'make release-demo' instead."; exit 1; \
-		fi; \
-		for reserved in $(RESERVED_TAGS); do \
-			if [ "$$val" = "$$reserved" ]; then \
-				echo "Error: '$$val' is a reserved tag. Use 'make release', 'make release-prod', or 'make release-demo' instead."; exit 1; \
-			fi; \
-		done; \
-	done
-endif
 
 # ==============================================================================
 # Native-Library Host/Target Guard
@@ -606,22 +578,6 @@ test-cross-device-quick: ## Run QR smoke test only (no wallet binary needed)
 	@command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1 || \
 		{ echo "Error: chromium/google-chrome not found on PATH"; exit 1; }
 	go test -v -count=1 -tags integration_cross_device -timeout 60s -run 'TestCrossDevice_QRCodeRenders' ./internal/verifier/integration/...
-
-# ==============================================================================
-# Code Quality & Security
-# ==============================================================================
-
-gosec: ## Run gosec security scanner
-	$(info Running gosec)
-	gosec -color -tests -exclude-dir=internal/gen ./...
-
-staticcheck: ## Run staticcheck linter
-	$(info Running staticcheck)
-	staticcheck ./...
-
-vulncheck: ## Run vulnerability checker
-	$(info Running vulncheck)
-	govulncheck -scan package ./...
 
 # ==============================================================================
 # Docker Compose Operations
@@ -1208,20 +1164,6 @@ vendor-js: ## Download vendored JS/CSS dependencies
 	$(info Done — vendored JS/CSS dependencies updated)
 
 # ==============================================================================
-# Go Dependency Management
-# ==============================================================================
-
-update: ## Update all Go dependencies and pinned GitHub Actions to their latest versions
-	$(info Updating all Go dependencies...)
-	GOFLAGS="" go get -u ./...
-	GOFLAGS="" go mod tidy
-	go mod vendor
-	$(info Updating pinned GitHub Actions SHAs...)
-	@command -v pinact >/dev/null 2>&1 || { echo "pinact not installed; run 'make install-tools' or 'make vscode'"; exit 1; }
-	pinact run --update
-	$(info Done — Go dependencies and GitHub Actions pins updated)
-
-# ==============================================================================
 # Development Tools
 # ==============================================================================
 
@@ -1285,7 +1227,7 @@ clean-apt-cache: ## Clean apt cache
 	$(info Cleaning apt cache)
 	rm -rf /var/lib/apt/lists/*
 
-vscode: test-env gh-install ## Set up VS Code development environment
+vscode: test-env gh-install central-sync-install tools-install ## Set up VS Code development environment
 	$(info Installing APT packages)
 	sudo apt-get update && sudo apt-get install -y \
 		protobuf-compiler \
@@ -1299,9 +1241,6 @@ vscode: test-env gh-install ## Set up VS Code development environment
     sudo chmod +x /usr/local/bin/yq
 	$(info Installing act for local GitHub Actions testing)
 	curl -sfL https://raw.githubusercontent.com/nektos/act/master/install.sh | sudo bash -s -- -b /usr/local/bin
-	$(info Installing sync-skills)
-	sudo curl -fsSL -o /usr/local/bin/sync-skills.sh https://github.com/masv3971/coding-skills/releases/latest/download/sync-skills.sh &&\
-	sudo chmod +x /usr/local/bin/sync-skills.sh
 	$(info Installing flyctl)
 	curl -sL https://fly.io/install.sh | sh
 	sudo ln -sf "$$HOME/.fly/bin/flyctl" /usr/local/bin/flyctl
@@ -1316,12 +1255,7 @@ vscode: test-env gh-install ## Set up VS Code development environment
 	go install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION) && \
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
-	go install golang.org/x/tools/cmd/deadcode@latest && \
-	go install github.com/securego/gosec/v2/cmd/gosec@latest && \
-	go install golang.org/x/vuln/cmd/govulncheck@latest && \
-	go install honnef.co/go/tools/cmd/staticcheck@latest && \
-	go install mvdan.cc/gofumpt@latest && \
-	go install github.com/suzuki-shunsuke/pinact/v3/cmd/pinact@latest
+	go install golang.org/x/tools/cmd/deadcode@latest
 	$(info Staging zk-cred-bbs (required by issuer build))
 	@. "$$HOME/.cargo/env" 2>/dev/null || true; $(MAKE) bbs-native-lib
 	$(info Staging zk-cred-longfellow and zk-cred-vega (required by verifier build))
@@ -1329,34 +1263,6 @@ vscode: test-env gh-install ## Set up VS Code development environment
 	@echo ""
 	@echo "==> vscode setup complete."
 	@echo "    'make build' and 'make docker-build' now work out of the box."
-
-gh-install: ## Install GitHub CLI (gh)
-	$(info Install GitHub CLI)
-	@if ! command -v gh >/dev/null 2>&1; then \
-		sudo mkdir -p -m 755 /etc/apt/keyrings && \
-		curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null && \
-		sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
-		echo "deb [arch=$$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null && \
-		sudo apt-get update && \
-		sudo apt-get install -y gh; \
-	else \
-		echo "gh already installed: $$(gh --version | head -1)"; \
-	fi
-
-gh-auth: gh-install ## Authenticate GitHub CLI
-	$(info Authenticate GitHub CLI)
-	@if gh auth status >/dev/null 2>&1; then \
-		gh auth status; \
-	else \
-		gh auth login; \
-	fi
-
-# ==============================================================================
-# Formatting
-# ==============================================================================
-
-formatting: ## Format Go code with gofumpt
-	gofumpt -l -w .
 
 # ==============================================================================
 # GitHub Actions Testing
@@ -1395,114 +1301,7 @@ else
 endif
 endif
 
-get_release-tag: ## Show current release version from latest git tag
-	@git tag -l "v*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | head -n1 || echo "v0.0.0"
-
-#### Release target
-# Creates a vX.Y.Z tag by bumping the latest existing tag.
-# Usage:
-#   make release                       # defaults to patch bump
-#   make release BUMP=minor            # minor bump
-#   make release BUMP=major            # major bump
-# Runs on main only: the changelog commit must not land on a feature branch.
-release: ## Create and push a git tag from main (BUMP=major|minor|patch)
-	@set -e; \
-	if [ "$(CURRENT_BRANCH)" != "main" ]; then \
-		echo "Error: make release runs on main only (current branch: $(CURRENT_BRANCH))"; exit 1; \
-	fi; \
-	echo "$(BUMP)" | grep -qE '^(major|minor|patch)$$' || \
-		{ echo "Error: BUMP must be major, minor, or patch (got: $(BUMP))"; exit 1; }; \
-	if ! git diff --quiet HEAD 2>/dev/null; then \
-		echo "Error: working tree is dirty — commit or stash changes first"; exit 1; \
-	fi; \
-	LATEST=$$(git tag -l "v*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | head -n1); \
-	if [ -z "$$LATEST" ]; then \
-		echo "No existing version tags found, starting at v0.0.0"; \
-		LATEST="v0.0.0"; \
-	fi; \
-	CURRENT=$$(echo "$$LATEST" | sed 's/^v//'); \
-	MAJOR=$$(echo "$$CURRENT" | cut -d. -f1); \
-	MINOR=$$(echo "$$CURRENT" | cut -d. -f2); \
-	PATCH=$$(echo "$$CURRENT" | cut -d. -f3); \
-	case "$(BUMP)" in \
-		major) MAJOR=$$((MAJOR + 1)); MINOR=0; PATCH=0 ;; \
-		minor) MINOR=$$((MINOR + 1)); PATCH=0 ;; \
-		patch) PATCH=$$((PATCH + 1)) ;; \
-	esac; \
-	NEW_TAG="v$${MAJOR}.$${MINOR}.$${PATCH}"; \
-	echo ""; \
-	echo "Bumping $$LATEST -> $$NEW_TAG ($(BUMP))"; \
-	echo ""; \
-	echo "Updating changelog for $$NEW_TAG before the build, so the images embed the release commit..."; \
-	echo ""; \
-	bash scripts/release-changelog.sh "$$NEW_TAG" "$$LATEST"; \
-	git add CHANGELOG.md; \
-	git diff --cached --quiet -- CHANGELOG.md || git commit -m "chore: changelog for $$NEW_TAG" -- CHANGELOG.md; \
-	echo ""; \
-	echo "Building Docker images for $$NEW_TAG before creating the git tag..."; \
-	echo ""; \
-	$(MAKE) docker-build VERSION=$$NEW_TAG _RELEASE_MODE=1; \
-	echo ""; \
-	echo "==> Docker images built for $$NEW_TAG. Creating and pushing git tag..."; \
-	echo ""; \
-	git tag -a "$$NEW_TAG" -m "Release $$NEW_TAG"; \
-	git push --atomic origin HEAD "$$NEW_TAG"; \
-	echo ""; \
-	echo "==> Release $$NEW_TAG created and pushed"; \
-	echo ""; \
-	echo "Pushing Docker images for $$NEW_TAG..."; \
-	echo ""; \
-	$(MAKE) docker-push VERSION=$$NEW_TAG _RELEASE_MODE=1; \
-	$(MAKE) docker-tag VERSION=$$NEW_TAG NEWTAG=dev _RELEASE_MODE=1; \
-	$(MAKE) docker-push VERSION=dev _RELEASE_MODE=1; \
-	echo ""; \
-	echo "==> Docker images built and pushed for $$NEW_TAG (:dev)"; \
-	echo ""; \
-	echo "Requesting Go module proxy indexing for $$NEW_TAG..."; \
-	for i in 5 4 3 2 1; do printf "\r    Waiting for tag to propagate... $$i "; sleep 1; done; printf "\r                                       \r"; \
-	curl -sf "https://proxy.golang.org/github.com/SUNET/vc/@v/$${NEW_TAG}.info" > /dev/null && \
-		echo "==> Go module proxy indexed $$NEW_TAG" || \
-		echo "==> Warning: Go module proxy indexing request failed (will be indexed on first fetch)"; \
-	echo ""
-
-#### Prod promotion
-# Pulls the semver-tagged images, re-tags them as `:latest`, pushes.
-# No rebuild.
-# Usage:
-#   make release-prod              # promotes latest vX.Y.Z semver tag to :latest
-#   make release-prod TAG=v1.2.3   # promotes v1.2.3 to :latest
-release-prod: ## Promote a release tag to prod
-	@$(MAKE) --no-print-directory _promote NEWTAG=latest TAG="$(TAG)"
-
-#### Demo promotion
-# Same as release-prod but re-tags to `:demo`. No rebuild.
-# Usage:
-#   make release-demo              # promotes latest vX.Y.Z semver tag to :demo
-#   make release-demo TAG=v1.2.3   # promotes v1.2.3 to :demo
-release-demo: ## Promote a release tag to demo
-	@$(MAKE) --no-print-directory _promote NEWTAG=demo TAG="$(TAG)"
-
-_promote:
-	@set -e; \
-	if [ -n "$(TAG)" ]; then \
-		SRC_TAG=$$(echo "$(TAG)" | sed 's#^refs/tags/##'); \
-	else \
-		SRC_TAG=$$(git tag -l "v*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | head -n1); \
-		if [ -z "$$SRC_TAG" ]; then \
-			echo "Error: no version tags found. Run 'make release' first."; exit 1; \
-		fi; \
-	fi; \
-	echo "$$SRC_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$' || \
-		{ echo "Error: TAG must match vX.Y.Z (got: $$SRC_TAG)"; exit 1; }; \
-	echo ""; \
-	echo "Promoting $$SRC_TAG -> $(NEWTAG)"; \
-	echo ""; \
-	$(MAKE) docker-pull VERSION=$$SRC_TAG _RELEASE_MODE=1 && \
-	$(MAKE) docker-tag VERSION=$$SRC_TAG NEWTAG=$(NEWTAG) _RELEASE_MODE=1 && \
-	$(MAKE) docker-push VERSION=$(NEWTAG) _RELEASE_MODE=1; \
-	echo ""; \
-	echo "==> Promotion complete for $$SRC_TAG (:$(NEWTAG))"; \
-	echo ""
+# release, docker-release, release-prod, release-demo and get_release-tag come from .central/common.mk.
 
 # ==============================================================================
 # Fly.io Deployment Targets
@@ -1574,3 +1373,8 @@ fly-destroy-dev: ## Destroy all dev Fly.io apps (requires FLY_CONFIRM=yes)
 
 fly-destroy-demo: ## Destroy all demo Fly.io apps (requires FLY_CONFIRM=yes)
 	./fly/deploy.sh destroy --profile demo $(if $(filter yes,$(FLY_CONFIRM)),--confirm)
+
+GOSEC_EXCLUDE_DIRS = internal/gen
+CENTRAL_SKIP = test
+
+-include .central/common.mk
