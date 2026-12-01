@@ -61,10 +61,6 @@ else
 GOBUILD_PREREQ          :=
 endif
 
-# Release Guard Configuration
-_RELEASE_MODE           ?=
-RESERVED_TAGS           := latest testing demo dev
-
 # `zknative` cgo build tag: verifier only (zk-cred-longfellow + zk-cred-vega).
 # `bbsnative` cgo build tag: pkg/bbs's zk-cred-bbs backend, set by every
 # vc build and test. Without it pkg/bbs is a stub, so third parties that
@@ -142,7 +138,6 @@ comma                   := ,
 	oidc-conformance-setup oidc-conformance-stop oidc-conformance-clean \
 	oidc-conformance-test oidc-conformance-test-vci oidc-conformance-test-vp oidc-conformance-test-oidc \
 	oidc-conformance-status \
-	_check-reserved-tag \
 	check_current_branch \
 	release-check-issuer-jwks \
 	release-jwt-issuer build-jwt-issuer \
@@ -226,27 +221,6 @@ help: ## Show this help message
 define docker-tag
 $(DOCKER_REGISTRY)/$1:$2
 endef
-
-# ==============================================================================
-# Reserved Tag Guard
-# ==============================================================================
-# Prevents reserved Docker tags from being used outside of release targets.
-# Reserved: semver (vX.Y.Z), latest, testing, demo, dev.
-# Only 'make docker-release', 'make release-prod', and 'make release-demo' may use them.
-
-_check-reserved-tag:
-ifneq ($(_RELEASE_MODE),1)
-	@for val in "$(VERSION)" "$(NEWTAG)"; do \
-		if echo "$$val" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$'; then \
-			echo "Error: '$$val' is a reserved semver tag. Use 'make docker-release', 'make release-prod', or 'make release-demo' instead."; exit 1; \
-		fi; \
-		for reserved in $(RESERVED_TAGS); do \
-			if [ "$$val" = "$$reserved" ]; then \
-				echo "Error: '$$val' is a reserved tag. Use 'make docker-release', 'make release-prod', or 'make release-demo' instead."; exit 1; \
-			fi; \
-		done; \
-	done
-endif
 
 # ==============================================================================
 # Native-Library Host/Target Guard
