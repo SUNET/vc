@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# Prepend a release section to CHANGELOG.md: participants plus one line per commit since the previous tag.
+# Prepend a release section to CHANGELOG.md: participants plus one line per change since the previous tag.
 # Usage: release-changelog.sh <new-tag> <previous-tag> [changelog-file]
 set -euo pipefail
 
 NEW_TAG=${1:?new tag required}
 PREV_TAG=${2:?previous tag required}
 FILE=${3:-CHANGELOG.md}
-REPO=${REPO:-SUNET/vc}
+
+if [[ -z "${REPO:-}" ]]; then
+	REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
+fi
+if [[ -z "${REPO:-}" ]]; then
+	REPO=$(git remote get-url origin | sed -E 's#^(git@github.com:|https://github.com/)##; s#\.git$##')
+fi
+
+[[ -f "$FILE" ]] || printf '# Changelog\n\n' >"$FILE"
 
 # noreply emails carry the handle; otherwise ask GitHub for the commit author.
 resolve_handle() {
@@ -38,6 +46,7 @@ in_range() {
 
 RANGE="$PREV_TAG..HEAD"
 git rev-parse -q --verify "refs/tags/$PREV_TAG" >/dev/null || RANGE=HEAD
+
 # The draft changelog commit of an earlier attempt for this tag is not a change.
 DRAFT=(--invert-grep --grep="^chore: changelog for $NEW_TAG\$")
 if [[ -z "$(git log --no-merges "${DRAFT[@]}" --format=%h "$RANGE")" ]]; then
@@ -63,18 +72,27 @@ done < <(git log --no-merges "${DRAFT[@]}" --format='%H|%an|%ae' "$RANGE")
 # Not every merge keeps "(#N)" in the subject, so ask GitHub; fall back to commit SHAs.
 since=$(git log -1 --format=%cI "$PREV_TAG" 2>/dev/null || true)
 prs=
+declare -A pr_oid
 if [[ -n "$since" ]] && command -v gh >/dev/null 2>&1; then
-	candidates=$(gh pr list -R "$REPO" --state merged --base main --search "merged:>$since" --limit 1000 --json number,title,mergedAt,mergeCommit --jq 'sort_by(.mergedAt) | reverse | .[] | select(.mergeCommit != null) | "\(.mergeCommit.oid)\t\(.number)\t\(.title)"' 2>/dev/null || true)
+	candidates=$(gh pr list -R "$REPO" --state merged --search "merged:>$since" --limit 1000 --json number,title,mergedAt,mergeCommit --jq 'sort_by(.mergedAt) | reverse | .[] | select(.mergeCommit != null) | "\(.mergeCommit.oid)\t\(.number)\t\(.title)"' 2>/dev/null || true)
 	while IFS=$'\t' read -r oid number title; do
 		[[ -n "$oid" ]] || continue
 		in_range "$oid" || continue
+		pr_oid[$oid]=1
 		prs+="- #$number: $title"$'\n'
 	done <<<"$candidates"
 	prs=${prs%$'\n'}
 fi
 if [[ -n "$prs" ]]; then
-	change_list=$prs
 	pr_count=$(printf '%s\n' "$prs" | wc -l | tr -d ' ')
+	# Direct and squash commits on the first-parent line that no listed PR accounts for.
+	direct=
+	while read -r sha subject; do
+		[[ -n "${pr_oid[$sha]:-}" ]] && continue
+		direct+="- ${sha:0:7}: $subject"$'\n'
+	done < <(git log --first-parent --no-merges "${DRAFT[@]}" --format='%H %s' "$RANGE")
+	direct=${direct%$'\n'}
+	change_list=$prs${direct:+$'\n'$direct}
 else
 	change_list=$(git log --no-merges "${DRAFT[@]}" --format='- %h: %s' "$RANGE")
 	pr_count=$(git log --no-merges "${DRAFT[@]}" --format=%s "$RANGE" | { grep -oE '\(#[0-9]+\)$' || true; } | sort -u | wc -l | tr -d ' ')
@@ -86,7 +104,9 @@ if [[ -n "$since" ]] && command -v gh >/dev/null 2>&1; then
 fi
 
 section=$(mktemp)
-trap 'rm -f "$section"' EXIT
+stripped=$(mktemp)
+out=$(mktemp)
+trap 'rm -f "$section" "$stripped" "$out"' EXIT
 {
 	echo "## $NEW_TAG - $(date +%Y-%m-%d)"
 	echo
@@ -105,20 +125,18 @@ trap 'rm -f "$section"' EXIT
 } >"$section"
 
 # A re-run for the same tag replaces its section, so the notes match the current range.
-stripped=$(mktemp)
 awk -v tag="## $NEW_TAG" '
 	skip && /^## / { skip = 0 }
 	$0 == tag || index($0, tag " ") == 1 { skip = 1; next }
 	!skip { print }
 ' "$FILE" >"$stripped"
 
-out=$(mktemp)
 {
-	sed -n '1p' "$stripped"
+	# Keep the title and any intro above the first release heading.
+	awk '/^## / { exit } { print }' "$stripped" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
 	echo
 	cat "$section"
-	sed '1,2d' "$stripped"
+	awk 'f { print; next } /^## / { f = 1; print }' "$stripped"
 } >"$out"
 cat "$out" >"$FILE"
-rm -f "$out" "$stripped"
 echo "==> $FILE updated for $NEW_TAG"
