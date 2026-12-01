@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.8.4 - 2026-12-01
+
+Participants: Magnus Svensson (masv3971)
+
+Pull requests: 3
+
+- #967: chore: adopt central shared skills and make targets
+- #965: Masv/snyk/findings
+- #964: docs: add AGENTS.md repo map and make mcp-status
+
+Closed issues: 1
+
+- #966: Adopt central: shared skills and make targets
+
 ## v0.8.3 - 2026-11-27
 
 Participants: Magnus Svensson (masv3971), Leif Johansson (leifj), Frédéric Nieto (Wicpar)
