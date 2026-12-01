@@ -18,9 +18,9 @@ import { armWalletLink } from "../payment-handoff.js";
 const ORIGIN = "https://verifier.example.com";
 const ENDPOINT = `${ORIGIN}/verification/session-preference`;
 
-function env() {
+function env(overrides = {}) {
     const calls = [];
-    return {
+    const base = {
         calls,
         sendBeacon: (url, data) => { calls.push(["sendBeacon", url, data]); return true; },
         // Never settles, so anything after an await provably has not run.
@@ -29,6 +29,7 @@ function env() {
         openPlaceholder: () => { calls.push(["openPlaceholder"]); return { closed: false, close() { this.closed = true; }, location: {} }; },
         openExternal: (url) => { calls.push(["openExternal", url]); },
     };
+    return Object.assign(base, overrides);
 }
 
 function click(overrides = {}) {
@@ -113,6 +114,40 @@ describe("armWalletLink", () => {
         // The fetch never settles, so the navigation has provably not
         // happened: a web wallet replaces this page, so a failed
         // preference must still be recoverable.
-        assert.deepEqual(e.calls.map((c) => c[0]), ["openPlaceholder", "fetch"]);
+        assert.deepEqual(e.calls.map((c) => c[0]), ["fetch"]);
+    });
+
+    it("navigates this page after the preference is recorded for a web wallet", async () => {
+        const link = { href: "https://wallet.example.com/request?x=1", onclick: null };
+        const e = env({
+            fetch: (url, init) => {
+                e.calls.push(["fetch", url, init]);
+                return Promise.resolve({ ok: true, status: 200 });
+            },
+        });
+        armWalletLink(link, "s-1", ORIGIN, e);
+
+        link.onclick(click());
+        await Promise.resolve();
+
+        assert.deepEqual(e.calls.map((c) => c[0]), ["fetch", "navigate"]);
+        assert.equal(e.calls[1][1], link.href);
+    });
+
+    it("opens a web wallet externally and keeps this page open when the preference fails", async () => {
+        const link = { href: "https://wallet.example.com/request?x=1", onclick: null };
+        const e = env({
+            fetch: (url, init) => {
+                e.calls.push(["fetch", url, init]);
+                return Promise.resolve({ ok: false, status: 500 });
+            },
+        });
+        armWalletLink(link, "s-1", ORIGIN, e);
+
+        link.onclick(click());
+        await Promise.resolve();
+
+        assert.deepEqual(e.calls.map((c) => c[0]), ["fetch", "openExternal"]);
+        assert.equal(e.calls[1][1], link.href);
     });
 });
