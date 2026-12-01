@@ -105,52 +105,42 @@ describe("handOffToWallet with a web wallet", () => {
         // navigation needs no activation, so there is nothing to lose by
         // waiting, and plenty to lose by not - a failed POST means the
         // wallet gets no redirect_uri back.
-        assert.deepEqual(names(e), ["openPlaceholder", "fetch"]);
+        assert.deepEqual(names(e), ["fetch"]);
 
         await Promise.resolve();
-        assert.deepEqual(names(e), ["openPlaceholder", "fetch"]);
+        assert.deepEqual(names(e), ["fetch"]);
     });
 
-    it("sends the wallet to the pre-opened tab when the preference fails", async () => {
-        const opened = { closed: false, close() { this.closed = true; }, location: {} };
+    it("opens the wallet externally and keeps this page open when the preference fails", async () => {
         const e = env({
-            openPlaceholder: () => { e.calls.push(["openPlaceholder"]); return opened; },
             fetch: (url, init) => { e.calls.push(["fetch", url, init]); return Promise.resolve({ ok: false, status: 500 }); },
         });
         await handOffToWallet("https://wallet.example.com/request", ENDPOINT, PREFERENCE, e);
 
-        assert.equal(opened.location.href, "https://wallet.example.com/request",
-            "this page has to stay alive to finish a flow the verifier thinks is cross-device");
-        assert.equal(names(e).includes("navigate"), false);
+        assert.deepEqual(names(e), ["fetch", "openExternal"]);
+        assert.equal(e.calls[1][1], "https://wallet.example.com/request");
     });
 
     it("navigates this page once the preference is recorded", async () => {
-        const opened = { closed: false, close() { this.closed = true; }, location: {} };
         const e = env({
-            openPlaceholder: () => { e.calls.push(["openPlaceholder"]); return opened; },
             fetch: (url, init) => { e.calls.push(["fetch", url, init]); return Promise.resolve({ ok: true, status: 200 }); },
         });
         await handOffToWallet("https://wallet.example.com/request", ENDPOINT, PREFERENCE, e);
 
-        assert.deepEqual(names(e), ["openPlaceholder", "fetch", "navigate"]);
-        assert.equal(opened.closed, true, "the placeholder tab was left behind");
+        assert.deepEqual(names(e), ["fetch", "navigate"]);
+        assert.equal(e.calls[1][1], "https://wallet.example.com/request");
     });
 });
 
-describe("handOffToWallet when the placeholder tab is blocked", () => {
-    it("opens the web wallet severed from this tab", async () => {
-        // A web wallet that keeps window.opener can navigate the tab
-        // holding the presentation - reverse tabnabbing. The placeholder
-        // keeps an opener because this page has to close and steer it;
-        // a direct open of the wallet URL has no such need.
+describe("handOffToWallet when the preference request fails", () => {
+    it("opens the web wallet externally when the request rejects", async () => {
         const e = env({
-            openPlaceholder: () => { e.calls.push(["openPlaceholder"]); return null; },
-            fetch: (url, init) => { e.calls.push(["fetch", url, init]); return Promise.resolve({ ok: false, status: 500 }); },
+            fetch: (url, init) => { e.calls.push(["fetch", url, init]); return Promise.reject(new Error("offline")); },
         });
         await handOffToWallet("https://wallet.example.com/request", ENDPOINT, PREFERENCE, e);
 
-        assert.deepEqual(names(e), ["openPlaceholder", "fetch", "openExternal"]);
-        assert.equal(e.calls[2][1], "https://wallet.example.com/request");
+        assert.deepEqual(names(e), ["fetch", "openExternal"]);
+        assert.equal(e.calls[1][1], "https://wallet.example.com/request");
     });
 });
 
@@ -174,15 +164,6 @@ describe("browserHandoffEnv", () => {
         const s = scope();
         browserHandoffEnv(s).openExternal("https://wallet.example.com/request");
         assert.deepEqual(s.opens, [["https://wallet.example.com/request", "_blank", "noopener"]]);
-    });
-
-    it("keeps the opener on the blank placeholder", () => {
-        // noopener makes window.open return null, and then this page can
-        // neither close the placeholder nor steer it at the wallet.
-        const s = scope();
-        const handle = browserHandoffEnv(s).openPlaceholder();
-        assert.deepEqual(s.opens, [["", "_blank"]]);
-        assert.notEqual(handle, null);
     });
 
     it("leaves sendBeacon undefined where the browser has none", () => {
