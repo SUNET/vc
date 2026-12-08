@@ -1,0 +1,7 @@
+version: v1.25.0
+exclude:
+  global:
+    - vendor/**
+    - third_party/**
+    - "**/*_test.go"
+    - pkg/testsupport/**
