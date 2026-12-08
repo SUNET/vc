@@ -45,6 +45,23 @@ grant_pki_dir_search() {
 }
 grant_pki_dir_search
 
+# Certificates, chains and public keys are public material, but the umask
+# reaches them too: under `umask 077` openssl's redirections create them 0600,
+# so the container still cannot read the chain `config.yaml` names or the
+# rootCA.crt `SSL_CERT_FILE` points at - even once it can traverse the
+# directory and read the keys. Normalised to 0644, exactly what the common
+# `umask 022` already produces, while the private keys keep 0600 and their
+# per-key ACL. Called at the end of every run, because a key block skipped by
+# its `[ ! -f key ]` guard leaves the files an earlier, tighter run wrote.
+normalize_public_files() {
+    find "${PKI_DIR}" -maxdepth 1 -type f \
+        \( -name '*.crt' -o -name '*_chain.pem' -o -name '*_public.pem' -o -name '*.srl' \) \
+        -exec chmod 644 {} + || {
+        echo "normalizing the public PKI files to 0644 failed" >&2
+        exit 1
+    }
+}
+
 # The `[ ! -f key ]` guards skip a whole block when its key file exists, so the
 # key is removed when the script ends before its block is complete.
 generating_key=
@@ -434,3 +451,7 @@ done
 
 # Clean up ca.conf
 rm -f ca.conf
+
+# Certificates and chains are readable by the container, whatever umask the
+# generating shell had.
+normalize_public_files
