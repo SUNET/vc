@@ -61,14 +61,13 @@ else
 GOBUILD_PREREQ          :=
 endif
 
-# Release Guard Configuration
-_RELEASE_MODE           ?=
-RESERVED_TAGS           := latest testing demo dev
-
 # `zknative` cgo build tag: verifier only (zk-cred-longfellow + zk-cred-vega).
-# `pkg/bbs` is plain cgo, no tag, linked into every worker.
+# `bbsnative` cgo build tag: pkg/bbs's zk-cred-bbs backend, set by every
+# vc build and test. Without it pkg/bbs is a stub, so third parties that
+# import vc packages need no Rust library.
 # netgo,osusergo ride along under CGO to bypass glibc NSS.
 ZKNATIVE_TAG            := zknative
+BBSNATIVE_TAG           := bbsnative
 ZK_CRED_LONGFELLOW_REPO ?= https://github.com/sirosfoundation/zk-cred-longfellow.git
 # Pinned; bump deliberately. This is main plus the nym_auth commits of
 # that crate's `feat/nymauth-prove` branch, which is what carries
@@ -109,7 +108,7 @@ ZK_CRED_BBS_STAGE    := third_party/zk-cred-bbs
 # Worker build flags. netgo,osusergo route DNS and user lookups through
 # pure-Go implementations so `--extldflags '-static'` can link without
 # glibc NSS.
-WORKER_BUILD_TAGS       := netgo,osusergo
+WORKER_BUILD_TAGS       := netgo,osusergo,$(BBSNATIVE_TAG)
 
 # Literal comma, for extending tag lists inside $(if ...) where make's
 # argument parser would otherwise eat the commas.
@@ -128,9 +127,7 @@ comma                   := ,
 	zk-native-lib zk-native-lib-staged zk-native-lib-ensure \
 	zk-native-lib-vega zk-native-lib-vega-staged zk-native-lib-vega-ensure \
 	_check-native-host \
-	check-protoc diagram install-tools clean-apt-cache vscode vendor-js update formatting \
-	gh-install gh-auth \
-	gosec staticcheck vulncheck \
+	check-protoc diagram install-tools mcp-status clean-apt-cache vscode vendor-js \
 	test-pkcs11 test-apigw-integration \
 	test-wallet test-wallet-vci test-wallet-vp test-wallet-e2e test-wallet-stack \
 	test-wallet-stack-vci test-wallet-stack-vp test-wallet-stack-e2e test-wallet-stack-security \
@@ -141,8 +138,7 @@ comma                   := ,
 	oidc-conformance-setup oidc-conformance-stop oidc-conformance-clean \
 	oidc-conformance-test oidc-conformance-test-vci oidc-conformance-test-vp oidc-conformance-test-oidc \
 	oidc-conformance-status \
-	_check-reserved-tag \
-	release release-prod release-demo check_current_branch _promote \
+	check_current_branch \
 	release-check-issuer-jwks \
 	release-jwt-issuer build-jwt-issuer \
 	release-tsl-checker build-tsl-checker \
@@ -227,27 +223,6 @@ $(DOCKER_REGISTRY)/$1:$2
 endef
 
 # ==============================================================================
-# Reserved Tag Guard
-# ==============================================================================
-# Prevents reserved Docker tags from being used outside of release targets.
-# Reserved: semver (vX.Y.Z), latest, testing, demo, dev.
-# Only 'make release', 'make release-prod', and 'make release-demo' may use them.
-
-_check-reserved-tag:
-ifneq ($(_RELEASE_MODE),1)
-	@for val in "$(VERSION)" "$(NEWTAG)"; do \
-		if echo "$$val" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$'; then \
-			echo "Error: '$$val' is a reserved semver tag. Use 'make release', 'make release-prod', or 'make release-demo' instead."; exit 1; \
-		fi; \
-		for reserved in $(RESERVED_TAGS); do \
-			if [ "$$val" = "$$reserved" ]; then \
-				echo "Error: '$$val' is a reserved tag. Use 'make release', 'make release-prod', or 'make release-demo' instead."; exit 1; \
-			fi; \
-		done; \
-	done
-endif
-
-# ==============================================================================
 # Native-Library Host/Target Guard
 # ==============================================================================
 # bbs-native-lib, zk-native-lib, and zk-native-lib-vega all invoke the
@@ -299,7 +274,7 @@ define TEST_TEMPLATE
 test-$(1): bbs-native-lib-staged ## Test $(1) service
 	$$(info Testing $(1))
 	LD_LIBRARY_PATH=$$(CURDIR)/$$(ZK_CRED_BBS_STAGE)/lib \
-		$$(CGO_ENABLED_DYNAMIC) go test -v ./cmd/$(1)/... ./internal/$(1)/...
+		$$(CGO_ENABLED_DYNAMIC) go test -v -tags $$(BBSNATIVE_TAG) ./cmd/$(1)/... ./internal/$(1)/...
 
 endef
 
@@ -312,7 +287,7 @@ test-env: ## Set up test environment
 test-pkg: bbs-native-lib-staged ## Test the shared packages under pkg/
 	$(info Testing pkg)
 	LD_LIBRARY_PATH=$(CURDIR)/$(ZK_CRED_BBS_STAGE)/lib \
-		$(CGO_ENABLED_DYNAMIC) go test ./pkg/...
+		$(CGO_ENABLED_DYNAMIC) go test -tags $(BBSNATIVE_TAG) ./pkg/...
 
 test-js: test-js-deps ## Run JS unit tests for staticembed helpers
 	$(info Running JS unit tests)
@@ -346,7 +321,7 @@ test-pkcs11: ## Test pkg/pki and pkg/jose (cgo, PKCS#11 code paths)
 test-apigw-integration: bbs-native-lib-staged ## Test internal/apigw/integration and internal/apigw/httpserver (integration tag, mocks only)
 	$(info Testing internal/apigw/integration and internal/apigw/httpserver)
 	LD_LIBRARY_PATH=$(CURDIR)/$(ZK_CRED_BBS_STAGE)/lib \
-		$(CGO_ENABLED_DYNAMIC) go test -v -count=1 -tags integration ./internal/apigw/integration/... ./internal/apigw/httpserver/...
+		$(CGO_ENABLED_DYNAMIC) go test -v -count=1 -tags integration,$(BBSNATIVE_TAG) ./internal/apigw/integration/... ./internal/apigw/httpserver/...
 
 # ==============================================================================
 # Native ZK/PPID Proof Verification (zk-cred-longfellow, cgo, opt-in)
@@ -487,7 +462,7 @@ bbs-native-lib: ## Fetch/build zk-cred-bbs's Go C-ABI library for blind BBS issu
 test-bbsnative: bbs-native-lib-staged ## Run pkg/bbs's cgo tests (requires: make bbs-native-lib)
 	$(info Testing pkg/bbs (cgo))
 	CGO_ENABLED=1 LD_LIBRARY_PATH=$(CURDIR)/$(ZK_CRED_BBS_STAGE)/lib \
-		go test -v ./pkg/bbs/...
+		go test -v -tags $(BBSNATIVE_TAG) ./pkg/bbs/...
 
 # Same shape as zk-native-lib above, for zk-cred-vega instead - see that
 # target's own doc comment for the fetch/build/stage mechanics (identical
@@ -537,7 +512,7 @@ zk-native-lib-vega-ensure: _check-native-host ## Stage zk-cred-vega only when it
 test-zknative: bbs-native-lib-staged zk-native-lib-staged zk-native-lib-vega-staged ## Run the zknative-tagged tests (requires: make bbs-native-lib zk-native-lib zk-native-lib-vega)
 	$(info Testing with zknative build tag - requires 'make bbs-native-lib zk-native-lib zk-native-lib-vega' first)
 	CGO_ENABLED=1 LD_LIBRARY_PATH=$(ZKNATIVE_LD_PATH) \
-		go test -tags $(ZKNATIVE_TAG) -v ./pkg/mdoc/... ./pkg/nymauth/...
+		go test -tags $(ZKNATIVE_TAG),$(BBSNATIVE_TAG) -v ./pkg/mdoc/... ./pkg/nymauth/...
 
 # DIDComm v2.1 Test targets
 test-didcomm: ## Test DIDComm v2.1 implementation
@@ -603,22 +578,6 @@ test-cross-device-quick: ## Run QR smoke test only (no wallet binary needed)
 	@command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1 || \
 		{ echo "Error: chromium/google-chrome not found on PATH"; exit 1; }
 	go test -v -count=1 -tags integration_cross_device -timeout 60s -run 'TestCrossDevice_QRCodeRenders' ./internal/verifier/integration/...
-
-# ==============================================================================
-# Code Quality & Security
-# ==============================================================================
-
-gosec: ## Run gosec security scanner
-	$(info Running gosec)
-	gosec -color -tests -exclude-dir=internal/gen ./...
-
-staticcheck: ## Run staticcheck linter
-	$(info Running staticcheck)
-	staticcheck ./...
-
-vulncheck: ## Run vulnerability checker
-	$(info Running vulncheck)
-	govulncheck -scan package ./...
 
 # ==============================================================================
 # Docker Compose Operations
@@ -903,7 +862,7 @@ build-verifier-zknative: bbs-native-lib-ensure zk-native-lib-ensure ## Build ver
 	$(CGO_ENABLED_DYNAMIC) GOOS=$(BUILD_OS) GOARCH=$(BUILD_ARCH) \
 		CGO_CFLAGS="-I$(CURDIR)/$(ZK_CRED_LONGFELLOW_STAGE)/include" \
 		CGO_LDFLAGS="-L$(CURDIR)/$(ZK_CRED_LONGFELLOW_STAGE)/lib -lzk_cred_longfellow" \
-		go build -tags $(ZKNATIVE_TAG) $(BUILD_FLAGS) -o ./bin/$(NAME)_verifier-zknative \
+		go build -tags $(ZKNATIVE_TAG),$(BBSNATIVE_TAG) $(BUILD_FLAGS) -o ./bin/$(NAME)_verifier-zknative \
 		$(LDFLAGS_DYNAMIC) ./cmd/verifier/
 	@echo "Run with: LD_LIBRARY_PATH=$(ZKNATIVE_LD_PATH) ./bin/$(NAME)_verifier-zknative"
 
@@ -912,7 +871,7 @@ build-zkvegaverifyworker: bbs-native-lib-ensure zk-native-lib-vega-ensure ## Bui
 	$(CGO_ENABLED_DYNAMIC) GOOS=$(BUILD_OS) GOARCH=$(BUILD_ARCH) \
 		CGO_CFLAGS="-I$(CURDIR)/$(ZK_CRED_VEGA_STAGE)/include" \
 		CGO_LDFLAGS="-L$(CURDIR)/$(ZK_CRED_VEGA_STAGE)/lib -lzk_cred_vega" \
-		go build -tags $(ZKNATIVE_TAG) $(BUILD_FLAGS) -o ./bin/zkvegaverifyworker \
+		go build -tags $(ZKNATIVE_TAG),$(BBSNATIVE_TAG) $(BUILD_FLAGS) -o ./bin/zkvegaverifyworker \
 		$(LDFLAGS_DYNAMIC) ./cmd/zkvegaverifyworker/
 	@echo "Run the verifier with: PATH=$(CURDIR)/bin:\$$PATH LD_LIBRARY_PATH=$(ZKNATIVE_LD_PATH) ./bin/$(NAME)_verifier-zknative"
 	@echo "(zkvegaverifyworker resolves via PATH by default - see ZkVerifierConfig.VegaWorkerPath to override)"
@@ -1060,7 +1019,7 @@ swagger-verifier: ## Generate verifier Swagger docs
 	swag init -d internal/verifier/apiv1/ -g client.go --output docs/verifier $(SWAGGER_OPTS)
 
 swagger-apigw: ## Generate apigw Swagger docs
-	swag init -d internal/apigw/apiv1/,pkg/helpers,pkg/model,pkg/vcclient,pkg/openid4vci,pkg/openid4vp,pkg/oauth2,internal/gen/issuer/apiv1_issuer -g client.go --output docs/apigw $(SWAGGER_OPTS)
+	swag init -d internal/apigw/apiv1/,pkg/helpers,pkg/model,pkg/cache,pkg/vcclient,pkg/openid4vci,pkg/openid4vp,pkg/oauth2,internal/gen/issuer/apiv1_issuer -g client.go --output docs/apigw $(SWAGGER_OPTS)
 
 swagger-issuer: ## Generate issuer Swagger docs
 	swag init -d internal/issuer/apiv1/ -g client.go --output docs/issuer $(SWAGGER_OPTS)
@@ -1205,20 +1164,6 @@ vendor-js: ## Download vendored JS/CSS dependencies
 	$(info Done — vendored JS/CSS dependencies updated)
 
 # ==============================================================================
-# Go Dependency Management
-# ==============================================================================
-
-update: ## Update all Go dependencies and pinned GitHub Actions to their latest versions
-	$(info Updating all Go dependencies...)
-	GOFLAGS="" go get -u ./...
-	GOFLAGS="" go mod tidy
-	go mod vendor
-	$(info Updating pinned GitHub Actions SHAs...)
-	@command -v pinact >/dev/null 2>&1 || { echo "pinact not installed; run 'make install-tools' or 'make vscode'"; exit 1; }
-	pinact run --update
-	$(info Done — Go dependencies and GitHub Actions pins updated)
-
-# ==============================================================================
 # Development Tools
 # ==============================================================================
 
@@ -1275,11 +1220,14 @@ install-tools: ## Install required development tools
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
 	go install github.com/suzuki-shunsuke/pinact/v3/cmd/pinact@latest
 
+mcp-status: ## Show running gopls MCP server processes
+	@pgrep -af '[g]opls mcp' || { echo "MCP server not running"; exit 1; }
+
 clean-apt-cache: ## Clean apt cache
 	$(info Cleaning apt cache)
 	rm -rf /var/lib/apt/lists/*
 
-vscode: test-env gh-install ## Set up VS Code development environment
+vscode: test-env gh-install central-sync-install tools-install ## Set up VS Code development environment
 	$(info Installing APT packages)
 	sudo apt-get update && sudo apt-get install -y \
 		protobuf-compiler \
@@ -1307,12 +1255,7 @@ vscode: test-env gh-install ## Set up VS Code development environment
 	go install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION) && \
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
-	go install golang.org/x/tools/cmd/deadcode@latest && \
-	go install github.com/securego/gosec/v2/cmd/gosec@latest && \
-	go install golang.org/x/vuln/cmd/govulncheck@latest && \
-	go install honnef.co/go/tools/cmd/staticcheck@latest && \
-	go install mvdan.cc/gofumpt@latest && \
-	go install github.com/suzuki-shunsuke/pinact/v3/cmd/pinact@latest
+	go install golang.org/x/tools/cmd/deadcode@latest
 	$(info Staging zk-cred-bbs (required by issuer build))
 	@. "$$HOME/.cargo/env" 2>/dev/null || true; $(MAKE) bbs-native-lib
 	$(info Staging zk-cred-longfellow and zk-cred-vega (required by verifier build))
@@ -1320,34 +1263,6 @@ vscode: test-env gh-install ## Set up VS Code development environment
 	@echo ""
 	@echo "==> vscode setup complete."
 	@echo "    'make build' and 'make docker-build' now work out of the box."
-
-gh-install: ## Install GitHub CLI (gh)
-	$(info Install GitHub CLI)
-	@if ! command -v gh >/dev/null 2>&1; then \
-		sudo mkdir -p -m 755 /etc/apt/keyrings && \
-		curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null && \
-		sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
-		echo "deb [arch=$$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null && \
-		sudo apt-get update && \
-		sudo apt-get install -y gh; \
-	else \
-		echo "gh already installed: $$(gh --version | head -1)"; \
-	fi
-
-gh-auth: gh-install ## Authenticate GitHub CLI
-	$(info Authenticate GitHub CLI)
-	@if gh auth status >/dev/null 2>&1; then \
-		gh auth status; \
-	else \
-		gh auth login; \
-	fi
-
-# ==============================================================================
-# Formatting
-# ==============================================================================
-
-formatting: ## Format Go code with gofumpt
-	gofumpt -l -w .
 
 # ==============================================================================
 # GitHub Actions Testing
@@ -1386,106 +1301,7 @@ else
 endif
 endif
 
-get_release-tag: ## Show current release version from latest git tag
-	@git tag -l "v*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | head -n1 || echo "v0.0.0"
-
-#### Release target
-# Creates a vX.Y.Z tag by bumping the latest existing tag.
-# Usage:
-#   make release                       # defaults to patch bump
-#   make release BUMP=minor            # minor bump
-#   make release BUMP=major            # major bump
-#   make release FORCE=true            # release from any branch
-#   make release BUMP=minor FORCE=true # combine options
-release: check_current_branch ## Create and push a git tag (BUMP=major|minor|patch)
-	@set -e; \
-	echo "$(BUMP)" | grep -qE '^(major|minor|patch)$$' || \
-		{ echo "Error: BUMP must be major, minor, or patch (got: $(BUMP))"; exit 1; }; \
-	if [ "$(FORCE)" != "true" ] && ! git diff --quiet HEAD 2>/dev/null; then \
-		echo "Error: working tree is dirty — commit or stash changes first (use FORCE=true to override)"; exit 1; \
-	fi; \
-	LATEST=$$(git tag -l "v*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | head -n1); \
-	if [ -z "$$LATEST" ]; then \
-		echo "No existing version tags found, starting at v0.0.0"; \
-		LATEST="v0.0.0"; \
-	fi; \
-	CURRENT=$$(echo "$$LATEST" | sed 's/^v//'); \
-	MAJOR=$$(echo "$$CURRENT" | cut -d. -f1); \
-	MINOR=$$(echo "$$CURRENT" | cut -d. -f2); \
-	PATCH=$$(echo "$$CURRENT" | cut -d. -f3); \
-	case "$(BUMP)" in \
-		major) MAJOR=$$((MAJOR + 1)); MINOR=0; PATCH=0 ;; \
-		minor) MINOR=$$((MINOR + 1)); PATCH=0 ;; \
-		patch) PATCH=$$((PATCH + 1)) ;; \
-	esac; \
-	NEW_TAG="v$${MAJOR}.$${MINOR}.$${PATCH}"; \
-	echo ""; \
-	echo "Bumping $$LATEST -> $$NEW_TAG ($(BUMP))"; \
-	echo ""; \
-	echo "Building Docker images for $$NEW_TAG before creating the git tag..."; \
-	echo ""; \
-	$(MAKE) docker-build VERSION=$$NEW_TAG _RELEASE_MODE=1; \
-	echo ""; \
-	echo "==> Docker images built for $$NEW_TAG. Creating and pushing git tag..."; \
-	echo ""; \
-	git tag -a "$$NEW_TAG" -m "Release $$NEW_TAG"; \
-	git push origin "$$NEW_TAG"; \
-	echo ""; \
-	echo "==> Release $$NEW_TAG created and pushed"; \
-	echo ""; \
-	echo "Pushing Docker images for $$NEW_TAG..."; \
-	echo ""; \
-	$(MAKE) docker-push VERSION=$$NEW_TAG _RELEASE_MODE=1; \
-	$(MAKE) docker-tag VERSION=$$NEW_TAG NEWTAG=dev _RELEASE_MODE=1; \
-	$(MAKE) docker-push VERSION=dev _RELEASE_MODE=1; \
-	echo ""; \
-	echo "==> Docker images built and pushed for $$NEW_TAG (:dev)"; \
-	echo ""; \
-	echo "Requesting Go module proxy indexing for $$NEW_TAG..."; \
-	for i in 5 4 3 2 1; do printf "\r    Waiting for tag to propagate... $$i "; sleep 1; done; printf "\r                                       \r"; \
-	curl -sf "https://proxy.golang.org/github.com/SUNET/vc/@v/$${NEW_TAG}.info" > /dev/null && \
-		echo "==> Go module proxy indexed $$NEW_TAG" || \
-		echo "==> Warning: Go module proxy indexing request failed (will be indexed on first fetch)"; \
-	echo ""
-
-#### Prod promotion
-# Pulls the semver-tagged images, re-tags them as `:latest`, pushes.
-# No rebuild.
-# Usage:
-#   make release-prod              # promotes latest vX.Y.Z semver tag to :latest
-#   make release-prod TAG=v1.2.3   # promotes v1.2.3 to :latest
-release-prod: ## Promote a release tag to prod
-	@$(MAKE) --no-print-directory _promote NEWTAG=latest TAG="$(TAG)"
-
-#### Demo promotion
-# Same as release-prod but re-tags to `:demo`. No rebuild.
-# Usage:
-#   make release-demo              # promotes latest vX.Y.Z semver tag to :demo
-#   make release-demo TAG=v1.2.3   # promotes v1.2.3 to :demo
-release-demo: ## Promote a release tag to demo
-	@$(MAKE) --no-print-directory _promote NEWTAG=demo TAG="$(TAG)"
-
-_promote:
-	@set -e; \
-	if [ -n "$(TAG)" ]; then \
-		SRC_TAG=$$(echo "$(TAG)" | sed 's#^refs/tags/##'); \
-	else \
-		SRC_TAG=$$(git tag -l "v*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | head -n1); \
-		if [ -z "$$SRC_TAG" ]; then \
-			echo "Error: no version tags found. Run 'make release' first."; exit 1; \
-		fi; \
-	fi; \
-	echo "$$SRC_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$' || \
-		{ echo "Error: TAG must match vX.Y.Z (got: $$SRC_TAG)"; exit 1; }; \
-	echo ""; \
-	echo "Promoting $$SRC_TAG -> $(NEWTAG)"; \
-	echo ""; \
-	$(MAKE) docker-pull VERSION=$$SRC_TAG _RELEASE_MODE=1 && \
-	$(MAKE) docker-tag VERSION=$$SRC_TAG NEWTAG=$(NEWTAG) _RELEASE_MODE=1 && \
-	$(MAKE) docker-push VERSION=$(NEWTAG) _RELEASE_MODE=1; \
-	echo ""; \
-	echo "==> Promotion complete for $$SRC_TAG (:$(NEWTAG))"; \
-	echo ""
+# release, docker-release, release-prod, release-demo and get_release-tag come from .central/common.mk.
 
 # ==============================================================================
 # Fly.io Deployment Targets
@@ -1557,3 +1373,8 @@ fly-destroy-dev: ## Destroy all dev Fly.io apps (requires FLY_CONFIRM=yes)
 
 fly-destroy-demo: ## Destroy all demo Fly.io apps (requires FLY_CONFIRM=yes)
 	./fly/deploy.sh destroy --profile demo $(if $(filter yes,$(FLY_CONFIRM)),--confirm)
+
+GOSEC_EXCLUDE_DIRS = internal/gen
+CENTRAL_SKIP = test
+
+-include .central/common.mk

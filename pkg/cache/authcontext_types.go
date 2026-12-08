@@ -17,6 +17,46 @@ import (
 // error messages for every other field on this struct. Only the constructor
 // is separate: the safe_key guard itself comes from openid4vci.
 
+// ExternalAPIParams holds what the preparing caller says about the data to
+// fetch from an external API, one typed block per remote type.
+type ExternalAPIParams struct {
+	EduAPI *EduAPIParams `json:"eduapi,omitempty" bson:"eduapi,omitempty" validate:"omitempty"`
+	OEAPI  *OEAPIParams  `json:"oeapi,omitempty" bson:"oeapi,omitempty" validate:"omitempty"`
+}
+
+// EduAPIParams selects the data to fetch from an Edu-API remote.
+type EduAPIParams struct {
+	// EducationOfferingID is the sourcedId of the education offering to issue
+	// for, matched whatever the enrollment's status.
+	EducationOfferingID string `json:"education_offering_id" bson:"education_offering_id" validate:"required,max=256,printascii"`
+}
+
+// OEAPIParams selects the data to fetch from an OEAPI remote. The two ids are
+// independent and at least one is required. An empty one keeps the person's
+// first active association of that kind.
+type OEAPIParams struct {
+	// CourseOfferingID is the courseOfferingId of the course offering to issue for.
+	CourseOfferingID string `json:"course_offering_id,omitempty" bson:"course_offering_id,omitempty" validate:"required_without=ProgrammeOfferingID,omitempty,max=256,printascii"`
+
+	// ProgrammeOfferingID is the programmeOfferingId of the programme offering to issue for.
+	ProgrammeOfferingID string `json:"programme_offering_id,omitempty" bson:"programme_offering_id,omitempty" validate:"required_without=CourseOfferingID,omitempty,max=256,printascii"`
+}
+
+// Set returns the names of the blocks that are present.
+func (p *ExternalAPIParams) Set() []string {
+	if p == nil {
+		return nil
+	}
+	var names []string
+	if p.EduAPI != nil {
+		names = append(names, "eduapi")
+	}
+	if p.OEAPI != nil {
+		names = append(names, "oeapi")
+	}
+	return names
+}
+
 // SessionStatus represents the status of an OIDC session
 type SessionStatus string
 
@@ -203,6 +243,9 @@ type AuthorizationContext struct {
 	DataSource              string `json:"data_source,omitempty" bson:"data_source,omitempty" validate:"omitempty,max=32,printascii"`
 	RemoteName              string `json:"remote_name,omitempty" bson:"remote_name,omitempty" validate:"omitempty,max=128,printascii"`
 
+	// ExternalAPI is set by PrepareIssuance and never put in the offer.
+	ExternalAPI *ExternalAPIParams `json:"external_api,omitempty" bson:"external_api,omitempty" validate:"omitempty"`
+
 	// DynamicParams holds key-value parameters bound directly from the PAR
 	// caller's request body at flow initiation time (see PARRequest.DynamicParams
 	// for why the name is misleading: nothing here verifies these actually
@@ -267,13 +310,28 @@ type AuthorizationContext struct {
 	// cannot read an old document-valued query, and an old replica cannot
 	// read a new string-valued one, so a session bouncing between
 	// versions fails intermittently for as long as the rollout lasts.
-	// Written alongside and preferred on read, it is safe either way -
+	// Written alongside and preferred on read, neither direction fails -
 	// an old replica ignores a field it does not model and keeps the
 	// behaviour it already had, and a new one gets the exact copy
 	// whenever there is one.
 	//
+	// What that does not give you is exactness DURING the rollout. The
+	// store replaces whole documents - MongoStore.Update is a ReplaceOne -
+	// so an old replica writing a session for any reason at all drops
+	// this field simply by not having it, and a new replica reading that
+	// session afterwards finds only the rounded dcql_query.
+	//
+	// Nothing on this side can prevent that: the field is discarded by a
+	// binary built before it existed. What can be said is how far it
+	// degrades, which is exactly as far as the behaviour every replica
+	// had before this change - the rounded query - so no session is
+	// worse off than it was. A deployment that needs a req param beyond
+	// int64 or float64 to survive has to finish its rollout before
+	// relying on it; until then exactness is best effort.
+	//
 	// Once every replica writes this, dcql_query can be dropped. That is
-	// a separate change, and it needs the rollout to have finished.
+	// a separate change, and it needs the rollout to have finished - for
+	// this reason as much as the obvious one.
 	DCQLQueryExact string `json:"-" bson:"dcql_query_exact,omitempty"`
 	// ScopeQueryIDs maps a requested scope to the id of the DCQL credential
 	// query that stands for it, for the scopes where the two differ.
