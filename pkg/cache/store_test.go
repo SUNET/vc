@@ -93,6 +93,7 @@ func runAuthContextStoreRetentionTests(t *testing.T, store AuthContextStore, ttl
 			return err != nil
 		}, 15*time.Second, 250*time.Millisecond, "an Update restarted the lifetime")
 	})
+
 }
 
 // TestInterfaceContract_Memory runs the shared contract tests against the MemoryStore.
@@ -1250,6 +1251,51 @@ func TestMemoryStore_GetKeepsAConcurrentForfeitVisible(t *testing.T) {
 func TestMemoryStore_RetentionFollowsCreatedAt(t *testing.T) {
 	const ttl = 5 * time.Second
 	runAuthContextStoreRetentionTests(t, NewMemoryStore(ttl), ttl)
+}
+
+// The same rule for the two writes this store grew for the outcome race.
+//
+// Both replace the stored document, so both can re-anchor the entry on
+// "now" rather than on CreatedAt - and a preference POST is a write the
+// browser can repeat, so a session that never completes would be held open
+// for as long as the page is. Asserted on the entry's expiry rather than by
+// waiting for it: the deadline is the thing under test, and reading it is
+// exact where a timed poll is a race against the margin it is given.
+func TestMemoryStoreOutcomeWritesKeepTheCreatedAtExpiry(t *testing.T) {
+	ctx := context.Background()
+	const ttl = time.Hour
+	store := NewMemoryStore(ttl)
+
+	createdAt := time.Now().Add(-30 * time.Minute)
+	require.NoError(t, store.Save(ctx, &AuthorizationContext{
+		SessionID: "retention-outcome",
+		CreatedAt: createdAt,
+	}))
+
+	want := createdAt.Add(ttl)
+	expiry := func(t *testing.T) time.Time {
+		t.Helper()
+		item := store.cache.Get("retention-outcome")
+		require.NotNil(t, item)
+		return item.ExpiresAt()
+	}
+	require.WithinDuration(t, want, expiry(t), time.Second, "the premise: Save anchors on CreatedAt")
+
+	follows := true
+	require.NoError(t, store.SetDisplayPreferences(ctx, "retention-outcome", true, &follows))
+	assert.WithinDuration(t, want, expiry(t), time.Second,
+		"a display preference restarted the countdown")
+
+	held, err := store.GetByID(ctx, "retention-outcome")
+	require.NoError(t, err)
+	claim := *held
+	claim.Status = SessionStatusCompleted
+	claim.VerifierResponseCode = "retention-outcome-code"
+	won, err := store.ClaimOutcome(ctx, &claim)
+	require.NoError(t, err)
+	require.True(t, won)
+	assert.WithinDuration(t, want, expiry(t), time.Second,
+		"recording an outcome restarted the countdown")
 }
 
 // Exactly one outcome is recorded, however many arrive at once.

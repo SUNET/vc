@@ -912,9 +912,12 @@ func (c *MemoryStore) ClaimOutcome(ctx context.Context, doc *AuthorizationContex
 	committed.ShowCredentialDetails = item.Value().ShowCredentialDetails
 	committed.WalletFollowsRedirect = item.Value().WalletFollowsRedirect
 
-	// Stale indices go first, exactly as Update does it.
+	// Stale indices go first, exactly as Update does it, and the entry is
+	// re-put so it still expires at CreatedAt + ttl: recording an outcome
+	// must not extend retention past what MongoStore's TTL index on
+	// created_at allows.
 	c.deleteIndices(item.Value())
-	c.cache.Set(doc.SessionID, &committed, ttlcache.DefaultTTL)
+	c.put(doc.SessionID, &committed)
 	c.updateIndices(&committed)
 
 	// And the caller is told what was committed, so the redirect
@@ -965,9 +968,10 @@ func (c *MemoryStore) SetDisplayPreferences(_ context.Context, sessionID string,
 
 	// No indexed field changes here, but the swap goes through the same
 	// pair as every other replacement so that stays true by construction
-	// rather than by inspection.
+	// rather than by inspection - put included, so a stream of preference
+	// updates cannot hold a session open past CreatedAt + ttl.
 	c.deleteIndices(item.Value())
-	c.cache.Set(sessionID, &updated, ttlcache.DefaultTTL)
+	c.put(sessionID, &updated)
 	c.updateIndices(&updated)
 
 	return nil
