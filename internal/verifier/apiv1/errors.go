@@ -161,6 +161,10 @@ var (
 	// ErrNotFound is a generic not found error
 	ErrNotFound = errors.New("not found")
 
+	// ErrUntrustedRedirect marks an authorization error raised before the
+	// redirect_uri was matched to the client, so it must not be redirected to.
+	ErrUntrustedRedirect = errors.New("redirect_uri not validated")
+
 	// ErrRequestNotSupported indicates the OP does not support the request
 	ErrRequestNotSupported = &OAuthError{
 		ErrorCode:        ErrCodeInvalidRequest,
