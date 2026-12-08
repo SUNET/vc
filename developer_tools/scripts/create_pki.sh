@@ -38,7 +38,13 @@ fi
 # rather than carried forward.
 grant_pki_dir_search() {
     [ "$grant_acl" -eq 1 ] || return 0
-    if ! setfacl -m "u:${CONTAINER_UID}:r-x" "${PKI_DIR}"; then
+    # --set, not -m, for the same reason grant_container_read uses it: `-m`
+    # recomputes the mask from every entry present, so a directory already
+    # carrying some other named user masked down to `---` would have that
+    # user's access handed back - on the directory holding the private keys.
+    # The whole access ACL is stated instead, so what the container gets does
+    # not depend on what was there before.
+    if ! setfacl --set "u::rwx,g::---,o::---,u:${CONTAINER_UID}:r-x,m::r-x" "${PKI_DIR}"; then
         echo "granting uid ${CONTAINER_UID} search access to ${PKI_DIR} failed" >&2
         exit 1
     fi
