@@ -229,17 +229,17 @@ The following Docker image tags are **reserved** and cannot be set directly via
 
 | Tag | Purpose | Managed by |
 |---|---|---|
-| `vX.Y.Z` (semver) | Versioned releases | `make release` |
+| `vX.Y.Z` (semver) | Versioned releases | `make docker-release` |
 | `latest` | Current production | `make release-prod` |
 | `testing` | Testing environment | (reserved) |
 | `demo` | Demo environment | `make release-demo` |
-| `dev` | Latest development build | `make release` |
+| `dev` | Latest development build | `make docker-release` |
 
 Attempting to use a reserved tag directly will produce an error:
 
 ```bash
 $ make VERSION=dev docker-build
-Error: 'dev' is a reserved tag. Use 'make release', 'make release-prod', or 'make release-demo' instead.
+Error: 'dev' is a reserved tag. Use 'make docker-release', 'make release-prod', or 'make release-demo' instead.
 ```
 
 For local development, use any non-reserved tag (the default `local` works well):
@@ -254,23 +254,21 @@ make docker-build VERSION=myfeature  # any non-reserved string
 Three targets manage the release lifecycle. Only these targets are allowed to
 produce reserved Docker tags.
 
-### `make release` — Create a new versioned release
+### `make docker-release` — Create a new versioned release
 
-Bumps the latest `vX.Y.Z` git tag and builds/pushes Docker images.
+Bumps the latest `vX.Y.Z` git tag and builds/pushes Docker images. Provided by `.central/common.mk`. `make release` only tags and pushes, with no Docker images.
 
 ```bash
-make release                        # patch bump (default)
-make release BUMP=minor             # minor bump
-make release BUMP=major             # major bump
-make release FORCE=true             # release from any branch
-make release BUMP=minor FORCE=true  # combine options
+make docker-release                 # patch bump (default)
+make docker-release BUMP=minor      # minor bump
+make docker-release BUMP=major      # major bump
 ```
 
 This performs:
-1. Verifies you're on the `main` branch (unless `FORCE=true`)
-2. Verifies the working tree is clean (unless `FORCE=true`)
+1. Verifies you're on the `main` branch (`FORCE=true` overrides)
+2. Verifies the working tree is clean
 3. Bumps the latest `vX.Y.Z` tag according to `BUMP`
-4. Builds all Docker images tagged `:vX.Y.Z` (fail-fast: no git tag is
+4. Commits the changelog, then builds all Docker images tagged `:vX.Y.Z` (fail-fast: no git tag is
    created if the build fails)
 5. Creates and pushes the new git tag
 6. Pushes images tagged `:vX.Y.Z`

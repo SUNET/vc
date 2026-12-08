@@ -7,7 +7,7 @@ Releases are managed entirely through **git tags** and **Make targets**. The ver
 ## Release Cycle
 
 ```text
-feature branch ──▶ make release (v0.4.1) ──▶ :v0.4.1 + :dev
+feature branch ──▶ make docker-release (v0.4.1) ──▶ :v0.4.1 + :dev
                                                    │
                                           test in staging...
                                                    │
@@ -18,14 +18,14 @@ feature branch ──▶ make release (v0.4.1) ──▶ :v0.4.1 + :dev
                                     ▼              │              ▼
                                  :demo             │          :latest
                                                    │
-                                          next make release...
+                                          next make docker-release...
 ```
 
 ## Commands
 
 | Command                | What it does                                                                      |
 | ---------------------- | --------------------------------------------------------------------------------- |
-| `make release`         | Bump version, create git tag, build & push Docker images as `:vX.Y.Z` and `:dev` |
+| `make docker-release`  | Bump version, create git tag, build & push Docker images as `:vX.Y.Z` and `:dev` |
 | `make release-demo`    | Promote a release to demo by re-tagging as `:demo`                                |
 | `make release-prod`    | Promote a release to production by re-tagging as `:latest`                        |
 | `make get_release-tag` | Show the current latest version tag                                               |
@@ -33,7 +33,7 @@ feature branch ──▶ make release (v0.4.1) ──▶ :v0.4.1 + :dev
 ## Docker Tag Lifecycle
 
 ```text
-make release        →  :vX.Y.Z  +  :dev
+make docker-release →  :vX.Y.Z  +  :dev
 make release-demo   →  :demo
 make release-prod   →  :latest
 ```
@@ -48,12 +48,12 @@ make release-prod   →  :latest
 ### Basic usage (patch bump)
 
 ```bash
-make release
+make docker-release
 ```
 
 This will:
 
-1. Verify you are on the `main` branch
+1. Verify you are on the `main` branch (`FORCE=true` overrides)
 2. Find the latest `vX.Y.Z` tag (e.g., `v0.4.0`)
 3. Bump the patch version (e.g., `v0.4.0` → `v0.4.1`)
 4. Build all Docker images tagged as `:v0.4.1` (fail-fast: no git tag is
@@ -65,20 +65,9 @@ This will:
 ### Minor or major bump
 
 ```bash
-make release BUMP=minor    # v0.4.0 → v0.5.0
-make release BUMP=major    # v0.4.0 → v1.0.0
+make docker-release BUMP=minor    # v0.4.0 → v0.5.0
+make docker-release BUMP=major    # v0.4.0 → v1.0.0
 ```
-
-### Releasing from a non-main branch
-
-By default, `make release` requires you to be on the `main` branch. If you need to release from another branch (e.g., during active development), use `FORCE=true`:
-
-```bash
-make release FORCE=true
-make release BUMP=minor FORCE=true
-```
-
-`FORCE=true` also skips the dirty working tree check.
 
 ## Promoting to Demo
 
@@ -144,7 +133,7 @@ Prints the latest `vX.Y.Z` git tag (e.g., `v0.4.1`).
 
 ```bash
 # Create a patch release
-make release
+make docker-release
 
 # Test the :dev images in staging...
 
@@ -152,16 +141,6 @@ make release
 make release-demo
 
 # Promote to production
-make release-prod
-```
-
-### Hotfix from a feature branch
-
-```bash
-# Force release from current branch
-make release FORCE=true
-
-# Promote immediately
 make release-prod
 ```
 
@@ -177,7 +156,7 @@ make release-prod TAG=v0.3.0
 | Check                      | Behaviour                                    | Override     |
 | -------------------------- | -------------------------------------------- | ------------ |
 | Must be on `main` branch   | Errors if not on `main`                      | `FORCE=true` |
-| Working tree must be clean | Errors if uncommitted changes                | `FORCE=true` |
+| Working tree must be clean | Errors if uncommitted changes                | —            |
 | `BUMP` must be valid       | Errors if not `major`, `minor`, or `patch`   | —            |
 | `TAG` must match `vX.Y.Z`  | Errors on invalid format                     | —            |
 | Reserved tag guard         | Blocks reserved tags on direct docker targets | —            |
@@ -186,7 +165,7 @@ make release-prod TAG=v0.3.0
 
 The Docker tags `vX.Y.Z`, `latest`, `testing`, `demo`, and `dev` are **reserved** and cannot be used as `VERSION` or `NEWTAG` when running docker targets directly (e.g., `make docker-build`, `make docker-push`, `make docker-tag`).
 
-Only `make release`, `make release-prod`, and `make release-demo` are allowed to produce these tags.
+Only `make docker-release`, `make release-prod`, and `make release-demo` are allowed to produce these tags.
 
 ```bash
 # These are BLOCKED:
@@ -198,7 +177,7 @@ make VERSION=foo NEWTAG=demo docker-tag # ✗ 'demo' is reserved
 # These are ALLOWED:
 make docker-build                       # ✓ uses default VERSION=local
 make docker-build VERSION=myfeature     # ✓ non-reserved tag
-make release                            # ✓ creates vX.Y.Z and :dev
+make docker-release                     # ✓ creates vX.Y.Z and :dev
 make release-prod                       # ✓ creates :latest
 make release-demo                       # ✓ creates :demo
 ```
