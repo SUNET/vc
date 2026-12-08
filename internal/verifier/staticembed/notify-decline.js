@@ -19,8 +19,11 @@ const DEFAULT_DECLINE_ERROR = "access_denied";
  * message is not a refusal.
  *
  * A completion is never a refusal, even if some field of it happens to
- * contain the substring "error": the presence of redirect_uri settles
- * it, and that check comes first.
+ * contain the substring "error": the presence of a redirect_uri PROPERTY
+ * settles it, and that check comes first. The property, not the text: an
+ * error code or a description may itself name redirect_uri
+ * ("redirect_uri is not registered"), and a substring test reads that
+ * refusal as a completion and leaves the page waiting for it.
  *
  * The payload SHOULD be JSON. It is parsed leniently because this is the
  * last hop of a flow the user is watching: a message that says "error"
@@ -32,12 +35,12 @@ const DEFAULT_DECLINE_ERROR = "access_denied";
  */
 export function declineFromNotifyMessage(data) {
     if (!data || typeof data !== "string") return "";
-    if (data.includes("redirect_uri")) return "";
     if (!data.includes("error")) return "";
 
     try {
         const parsed = JSON.parse(data);
         if (parsed && typeof parsed === "object") {
+            if (typeof parsed.redirect_uri === "string" && parsed.redirect_uri) return "";
             if (typeof parsed.error === "string" && parsed.error) return parsed.error;
             // A well-formed object that named no code is still a
             // refusal - "error_description only" is a shape wallets do
@@ -48,7 +51,9 @@ export function declineFromNotifyMessage(data) {
             return "";
         }
     } catch {
-        // Not JSON. Fall through to the textual form below.
+        // Not JSON, so there is no property to read: the substring is all
+        // the textual form offers.
+        if (data.includes("redirect_uri")) return "";
     }
 
     const match = data.match(/error[=:]\s*["']?([^"'\s,}]+)/);

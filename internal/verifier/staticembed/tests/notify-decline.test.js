@@ -64,6 +64,31 @@ describe("declineFromNotifyMessage", () => {
         assert.equal(declineFromNotifyMessage("error: access_denied"), "access_denied");
     });
 
+    it("reports a refusal that names redirect_uri in its own text", () => {
+        // The message most likely to mention redirect_uri is the one
+        // refusing because of it. Decided on the PROPERTY: a substring
+        // test reads these as completions, and the page then waits for a
+        // redirect that is not coming.
+        assert.equal(declineFromNotifyMessage(JSON.stringify({ error: "redirect_uri_mismatch" })),
+            "redirect_uri_mismatch");
+        assert.equal(
+            declineFromNotifyMessage(JSON.stringify({
+                error: "invalid_request",
+                error_description: "redirect_uri is not registered",
+            })),
+            "invalid_request",
+        );
+    });
+
+    it("still treats a message carrying a redirect_uri as a completion", () => {
+        assert.equal(
+            declineFromNotifyMessage(JSON.stringify({ redirect_uri: "https://rp.example/done", error: "x" })),
+            "",
+        );
+        // And the textual form keeps its substring test, which is all it has.
+        assert.equal(declineFromNotifyMessage("redirect_uri=https://rp.example/done error=x"), "");
+    });
+
     it("does not report an empty code as a refusal", () => {
         // "" is falsy at the call site, so reporting it would close the
         // stream and then show a decline screen naming nothing.

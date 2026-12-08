@@ -454,15 +454,20 @@ function setupNotifyListener(sessionID, onRedirect, onExpired, onDeclined) {
             return;
         }
         // A refusal arrives as {"error": "..."} and carries no
-        // redirect_uri, so the filter below used to drop it and the page
+        // redirect_uri, so the filter here used to drop it and the page
         // kept waiting for a wallet that had already answered.
-        if (!data.includes("redirect_uri")) {
-            const declined = declineFromNotifyMessage(data);
-            if (declined) {
-                console.log("Received a decline from SSE:", declined);
-                eventSource.close();
-                onDeclined(declined, declineDescriptionFromNotifyMessage(data));
-            }
+        //
+        // declineFromNotifyMessage decides on the parsed redirect_uri
+        // rather than on the raw text, so it is asked first: gating it
+        // behind `!data.includes("redirect_uri")` put a refusal whose
+        // own description mentioned redirect_uri into the redirect
+        // branch below, which found no URI and returned - the same hang,
+        // for the message most likely to say it.
+        const declined = declineFromNotifyMessage(data);
+        if (declined) {
+            console.log("Received a decline from SSE:", declined);
+            eventSource.close();
+            onDeclined(declined, declineDescriptionFromNotifyMessage(data));
             return;
         }
         let redirectURI = "";
