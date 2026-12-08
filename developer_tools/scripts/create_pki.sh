@@ -25,6 +25,26 @@ if [ "$(uname -s)" = Linux ]; then
     grant_acl=1
 fi
 
+# Search permission on the directory, not just read on each key.
+#
+# `mkdir -p` above takes its mode from the umask, so under `umask 077` the
+# directory is 0700 and uid 65532 is refused at ${PKI_DIR} before it ever
+# reaches a key: every per-key ACL below is then granted to a user that
+# cannot traverse to the file. An access ACL for that one uid rather than a
+# mode change, so the directory stays closed to group and other, and r-x so
+# the container sees exactly what the common `umask 022` case already gives
+# it. Re-applied on every run because a directory from an earlier run is not
+# re-created, so a `mkdir` that happened under a tighter umask is repaired
+# rather than carried forward.
+grant_pki_dir_search() {
+    [ "$grant_acl" -eq 1 ] || return 0
+    if ! setfacl -m "u:${CONTAINER_UID}:r-x" "${PKI_DIR}"; then
+        echo "granting uid ${CONTAINER_UID} search access to ${PKI_DIR} failed" >&2
+        exit 1
+    fi
+}
+grant_pki_dir_search
+
 # The `[ ! -f key ]` guards skip a whole block when its key file exists, so the
 # key is removed when the script ends before its block is complete.
 generating_key=
