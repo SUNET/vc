@@ -391,6 +391,7 @@ func TestAuthorize_ClientValidation(t *testing.T) {
 		}
 		_, err := client.Authorize(ctx, req)
 		assert.ErrorIs(t, err, ErrInvalidClient)
+		assert.ErrorIs(t, err, ErrUntrustedRedirect)
 	})
 
 	// Test invalid redirect URI
@@ -403,6 +404,7 @@ func TestAuthorize_ClientValidation(t *testing.T) {
 		}
 		_, err := client.Authorize(ctx, req)
 		assert.ErrorIs(t, err, ErrInvalidRequest)
+		assert.ErrorIs(t, err, ErrUntrustedRedirect)
 	})
 
 	// Test unsupported response type
@@ -415,6 +417,7 @@ func TestAuthorize_ClientValidation(t *testing.T) {
 		}
 		_, err := client.Authorize(ctx, req)
 		assert.ErrorIs(t, err, ErrInvalidRequest)
+		assert.NotErrorIs(t, err, ErrUntrustedRedirect)
 	})
 
 	// Test invalid scope
@@ -427,6 +430,7 @@ func TestAuthorize_ClientValidation(t *testing.T) {
 		}
 		_, err := client.Authorize(ctx, req)
 		assert.ErrorIs(t, err, ErrInvalidScope)
+		assert.NotErrorIs(t, err, ErrUntrustedRedirect)
 	})
 }
 
@@ -1373,7 +1377,7 @@ func TestAuthorize_FullFlow(t *testing.T) {
 			if tt.expectError {
 				assert.Error(t, err)
 				if tt.expectedError != nil {
-					assert.Equal(t, tt.expectedError, err)
+					assert.ErrorIs(t, err, tt.expectedError)
 				}
 				assert.Nil(t, resp)
 			} else {
