@@ -59,8 +59,11 @@ type Client struct {
 	pkiSignerChain []string
 
 	// Metadata
-	oauth2Metadata                *oauth2.AuthorizationServerMetadata
-	issuerMetadata                *openid4vci.CredentialIssuerMetadataParameters
+	oauth2Metadata *oauth2.AuthorizationServerMetadata
+	issuerMetadata *openid4vci.CredentialIssuerMetadataParameters
+	// credentialSigningAlgs caches what the issuer's signing key can
+	// produce - see credential_signing_algs.go.
+	credentialSigningAlgs         credentialSigningAlgCache
 	CredentialOfferLookupMetadata *CredentialOfferLookupMetadata
 
 	// Caches

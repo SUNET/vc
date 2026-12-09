@@ -1,0 +1,166 @@
+package apiv1
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/SUNET/vc/internal/gen/issuer/apiv1_issuer"
+	"github.com/SUNET/vc/pkg/logger"
+	"github.com/SUNET/vc/pkg/mdoc"
+	"github.com/SUNET/vc/pkg/model"
+	"github.com/SUNET/vc/pkg/openid4vci"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+)
+
+// jwksIssuerClient answers the JWKS RPC and counts the calls, so a test can
+// tell a cached answer from a fresh lookup. Only JWKS is implemented: a
+// nil-panic on anything else is a louder failure than a zero value.
+type jwksIssuerClient struct {
+	apiv1_issuer.IssuerServiceClient
+	algs  []string
+	err   error
+	calls int
+}
+
+func (j *jwksIssuerClient) JWKS(_ context.Context, _ *apiv1_issuer.Empty, _ ...grpc.CallOption) (*apiv1_issuer.JwksReply, error) {
+	j.calls++
+	if j.err != nil {
+		return nil, j.err
+	}
+	keys := make([]*apiv1_issuer.Jwk, 0, len(j.algs))
+	for _, alg := range j.algs {
+		keys = append(keys, &apiv1_issuer.Jwk{Alg: alg, Kty: "EC", Crv: "P-384"})
+	}
+	return &apiv1_issuer.JwksReply{Jwks: &apiv1_issuer.Keys{Keys: keys}}, nil
+}
+
+// signingAlgTestClient builds a gateway whose published metadata carries one
+// dc+sd-jwt and one mso_mdoc scope, both with the fixed default list the
+// configuration path produces.
+func signingAlgTestClient(t *testing.T, issuer apiv1_issuer.IssuerServiceClient, configured []string) *Client {
+	t.Helper()
+	return &Client{
+		log:          logger.NewSimple("test"),
+		issuerClient: issuer,
+		cfg: &model.Cfg{
+			APIGW: &model.APIGW{
+				IssuerMetadata: model.IssuerMetadata{
+					CredentialSigningAlgValuesSupported: configured,
+				},
+			},
+		},
+		issuerMetadata: &openid4vci.CredentialIssuerMetadataParameters{
+			CredentialIssuer: "https://issuer.example.com",
+			CredentialConfigurationsSupported: map[string]openid4vci.CredentialConfigurationsSupported{
+				"pid": {Format: "dc+sd-jwt", CredentialSigningAlgValuesSupported: []any{"ES256", "ES384", "RS256"}},
+				"mdl": {Format: "mso_mdoc", CredentialSigningAlgValuesSupported: []any{mdoc.AlgorithmES256, mdoc.AlgorithmES384}},
+			},
+		},
+	}
+}
+
+// TestIssuerMetadataForPublication_ResolvesFromIssuerKey is the point of the
+// change: a deployment that configures no algorithms publishes what its
+// issuer's key can actually produce, in each format's own identifier space.
+func TestIssuerMetadataForPublication_ResolvesFromIssuerKey(t *testing.T) {
+	issuer := &jwksIssuerClient{algs: []string{"ES384"}}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	published := c.issuerMetadataForPublication(context.Background())
+	require.NotNil(t, published)
+
+	assert.Equal(t, []any{"ES384"},
+		published.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported,
+		"a JWT-based scope publishes the JOSE name the issuer's key signs with")
+	assert.Equal(t, []any{mdoc.AlgorithmES384},
+		published.CredentialConfigurationsSupported["mdl"].CredentialSigningAlgValuesSupported,
+		"an mso_mdoc scope publishes the same key's COSE identifier")
+
+	assert.Equal(t, []any{"ES256", "ES384", "RS256"},
+		c.issuerMetadata.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported,
+		"the shared document handlers read concurrently must not be mutated")
+}
+
+// TestIssuerMetadataForPublication_ConfiguredListWins keeps the operator in
+// charge: a deployment rotating onto a second curve advertises both keys
+// before it switches, which one key's JWKS cannot express.
+func TestIssuerMetadataForPublication_ConfiguredListWins(t *testing.T) {
+	issuer := &jwksIssuerClient{algs: []string{"ES384"}}
+	c := signingAlgTestClient(t, issuer, []string{"ES256", "ES384"})
+
+	published := c.issuerMetadataForPublication(context.Background())
+	require.NotNil(t, published)
+
+	assert.Same(t, c.issuerMetadata, published)
+	assert.Zero(t, issuer.calls, "an operator who stated the list is not asked for another answer")
+}
+
+// TestIssuerMetadataForPublication_IssuerUnreachable is why this resolves on
+// demand rather than at startup: the gateway has to serve metadata when the
+// issuer is down, and the fixed default is what it served before.
+func TestIssuerMetadataForPublication_IssuerUnreachable(t *testing.T) {
+	issuer := &jwksIssuerClient{err: errors.New("connection refused")}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	published := c.issuerMetadataForPublication(context.Background())
+	require.NotNil(t, published)
+	assert.Equal(t, []any{"ES256", "ES384", "RS256"},
+		published.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported)
+}
+
+// TestIssuerMetadataForPublication_RetriesAfterFailure covers a gateway that
+// started before its issuer: a failure must not be cached, or it would
+// publish the guessed list until the next restart.
+func TestIssuerMetadataForPublication_RetriesAfterFailure(t *testing.T) {
+	issuer := &jwksIssuerClient{err: errors.New("connection refused")}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	c.issuerMetadataForPublication(context.Background())
+	require.Equal(t, 1, issuer.calls)
+
+	issuer.err = nil
+	issuer.algs = []string{"ES384"}
+	published := c.issuerMetadataForPublication(context.Background())
+	require.Equal(t, 2, issuer.calls)
+	assert.Equal(t, []any{"ES384"},
+		published.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported)
+}
+
+// TestIssuerMetadataForPublication_CachesSuccess keeps the lookup off the
+// request path once it has an answer.
+func TestIssuerMetadataForPublication_CachesSuccess(t *testing.T) {
+	issuer := &jwksIssuerClient{algs: []string{"ES384"}}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	c.issuerMetadataForPublication(context.Background())
+	c.issuerMetadataForPublication(context.Background())
+	assert.Equal(t, 1, issuer.calls)
+
+	// Past the TTL the answer is resolved again, so a key rotation reaches
+	// the published metadata without a restart.
+	c.credentialSigningAlgs.mu.Lock()
+	c.credentialSigningAlgs.resolved = time.Now().Add(-credentialSigningAlgTTL - time.Minute)
+	c.credentialSigningAlgs.mu.Unlock()
+
+	c.issuerMetadataForPublication(context.Background())
+	assert.Equal(t, 2, issuer.calls)
+}
+
+// TestIssuerMetadataForPublication_JWKSWithoutAlg refuses to guess. createJWK
+// sets `alg` from the signer, so a key without one is the issuer saying
+// something this does not model - and inferring an algorithm from the curve
+// would publish a claim nobody made.
+func TestIssuerMetadataForPublication_JWKSWithoutAlg(t *testing.T) {
+	issuer := &jwksIssuerClient{algs: []string{""}}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	published := c.issuerMetadataForPublication(context.Background())
+	require.NotNil(t, published)
+	assert.Equal(t, []any{"ES256", "ES384", "RS256"},
+		published.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported)
+}

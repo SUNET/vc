@@ -113,7 +113,7 @@ type ClientMetadata struct {
 	VPFormatsSupported *VPFormatsSupported `json:"vp_formats_supported,omitempty" bson:"vp_formats_supported,omitempty"`
 
 	// authorization_signed_response_alg: OPTIONAL. As defined in [JARM].
-	AuthorizationSignedResponseALG string `json:"authorization_signed_response_alg,omitempty" bson:"authorization_signed_response_alg,omitempty" validate:"omitempty,oneof=RS256 ES256 PS256 EdDSA"`
+	AuthorizationSignedResponseALG string `json:"authorization_signed_response_alg,omitempty" bson:"authorization_signed_response_alg,omitempty" validate:"omitempty,oneof=RS256 ES256 ES384 PS256 EdDSA"`
 	// authorization_encrypted_response_alg: OPTIONAL. As defined in [JARM].
 	AuthorizationEncryptedResponseALG string `json:"authorization_encrypted_response_alg,omitempty" bson:"authorization_encrypted_response_alg,omitempty" validate:"omitempty,oneof=RSA-OAEP-256 ECDH-ES A128GCMKW A256GCMKW"`
 	// authorization_encrypted_response_enc: OPTIONAL. As defined in [JARM].

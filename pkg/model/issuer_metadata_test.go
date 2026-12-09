@@ -1132,3 +1132,98 @@ func TestW3CCredentialDefinitionAdvertisesContext(t *testing.T) {
 	assert.Equal(t, []string{VCContextV2}, (*CredentialMetadata)(nil).W3CContexts())
 	assert.Equal(t, []string{VCContextV2}, (&CredentialMetadata{}).W3CContexts())
 }
+
+// TestIssuerMetadata_Generate_MdocSigningAlgsAreCOSE covers the identifier
+// space credential_signing_alg_values_supported is published in.
+//
+// OpenID4VCI's ISO mdoc format profile states the parameter in COSE
+// algorithm identifiers, not the JOSE names the JWT-based formats use, so
+// one issuer-level list has to come out as integers on an mso_mdoc scope
+// and as strings on a dc+sd-jwt one. Both scopes are generated from the
+// same configuration here, because the defect being guarded was exactly
+// that the common path applied one spelling to both.
+func TestIssuerMetadata_Generate_MdocSigningAlgsAreCOSE(t *testing.T) {
+	cfg := &IssuerMetadata{
+		CredentialSigningAlgValuesSupported: []string{"ES256", "ES384", "RS256"},
+	}
+	credMeta := map[string]*CredentialMetadata{
+		"test_mdl": {
+			Format: "mso_mdoc",
+			MDDL: &mdoc.MDDLSchema{
+				Format:  "mso_mdoc",
+				DocType: "org.iso.18013.5.1.mDL",
+			},
+		},
+		"test_pid": {
+			Format: "dc+sd-jwt",
+			VCTM:   &sdjwtvc.VCTM{VCT: "urn:example:pid:1"},
+		},
+	}
+
+	metadata, err := cfg.Generate(context.Background(), "https://issuer.sunet.se", credMeta)
+	require.NoError(t, err)
+
+	mdl, exists := metadata.CredentialConfigurationsSupported["test_mdl"]
+	require.True(t, exists)
+	assert.Equal(t,
+		[]any{mdoc.AlgorithmES256, mdoc.AlgorithmES384},
+		mdl.CredentialSigningAlgValuesSupported,
+		"an mso_mdoc scope publishes COSE identifiers; RS256 has no mdoc-permitted one and is dropped rather than published in the wrong space")
+
+	pid, exists := metadata.CredentialConfigurationsSupported["test_pid"]
+	require.True(t, exists)
+	assert.Equal(t,
+		[]any{"ES256", "ES384", "RS256"},
+		pid.CredentialSigningAlgValuesSupported,
+		"a JWT-based scope keeps the JOSE names unchanged")
+}
+
+// TestIssuerMetadata_Generate_MdocSigningAlgsDefaultIsCOSE covers the same
+// rule on the path a deployment that configures nothing takes, which is
+// where the wrong spelling was being published.
+func TestIssuerMetadata_Generate_MdocSigningAlgsDefaultIsCOSE(t *testing.T) {
+	cfg := &IssuerMetadata{}
+	credMeta := map[string]*CredentialMetadata{
+		"test_mdl": {
+			Format: "mso_mdoc",
+			MDDL: &mdoc.MDDLSchema{
+				Format:  "mso_mdoc",
+				DocType: "org.iso.18013.5.1.mDL",
+			},
+		},
+	}
+
+	metadata, err := cfg.Generate(context.Background(), "https://issuer.sunet.se", credMeta)
+	require.NoError(t, err)
+
+	mdl, exists := metadata.CredentialConfigurationsSupported["test_mdl"]
+	require.True(t, exists)
+	assert.Equal(t,
+		[]any{mdoc.AlgorithmES256, mdoc.AlgorithmES384},
+		mdl.CredentialSigningAlgValuesSupported)
+}
+
+// TestIssuerMetadata_Generate_MdocSigningAlgsAllUnmappable checks that a
+// deployment whose whole list is unusable for an mdoc gets no parameter,
+// rather than an empty array or a JOSE name.
+func TestIssuerMetadata_Generate_MdocSigningAlgsAllUnmappable(t *testing.T) {
+	cfg := &IssuerMetadata{
+		CredentialSigningAlgValuesSupported: []string{"RS256", "PS256"},
+	}
+	credMeta := map[string]*CredentialMetadata{
+		"test_mdl": {
+			Format: "mso_mdoc",
+			MDDL: &mdoc.MDDLSchema{
+				Format:  "mso_mdoc",
+				DocType: "org.iso.18013.5.1.mDL",
+			},
+		},
+	}
+
+	metadata, err := cfg.Generate(context.Background(), "https://issuer.sunet.se", credMeta)
+	require.NoError(t, err)
+
+	mdl, exists := metadata.CredentialConfigurationsSupported["test_mdl"]
+	require.True(t, exists)
+	assert.Nil(t, mdl.CredentialSigningAlgValuesSupported)
+}

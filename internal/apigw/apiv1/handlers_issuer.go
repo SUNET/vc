@@ -1170,18 +1170,23 @@ func (c *Client) VCINotification(ctx context.Context, req *openid4vci.Notificati
 
 // VCIMetadata https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html#name-credential-issuer-metadata-p
 func (c *Client) VCIMetadata(ctx context.Context) (*openid4vci.CredentialIssuerMetadataParameters, error) {
-	if err := helpers.Check(ctx, c.cfg, c.issuerMetadata, c.log); err != nil {
+	// The published document, not c.issuerMetadata: where the deployment
+	// configured no credential_signing_alg_values_supported this resolves
+	// it from the issuer's own key. See credential_signing_algs.go.
+	published := c.issuerMetadataForPublication(ctx)
+
+	if err := helpers.Check(ctx, c.cfg, published, c.log); err != nil {
 		c.log.Error(err, "failed to check metadata")
 		return nil, err
 	}
 
 	// Shallow-copy to avoid mutating the shared struct concurrently.
-	metadata := *c.issuerMetadata
+	metadata := *published
 
 	// Use cached signed metadata (refreshed by background ticker every 55 min).
 	// signed_metadata is OPTIONAL per OID4VCI §12.2.4 — if signing fails
 	// (issuer unreachable, not configured, etc.) return unsigned metadata.
-	signedMetadata, err := c.getOrSignMetadata(ctx, signedMetadataKeyVCI, c.issuerMetadata, "vci-issuer", c.issuerMetadata.CredentialIssuer)
+	signedMetadata, err := c.getOrSignMetadata(ctx, signedMetadataKeyVCI, published, "vci-issuer", published.CredentialIssuer)
 	if err != nil {
 		c.log.Error(err, "signed_metadata unavailable, serving unsigned metadata")
 		metadata.SignedMetadata = ""

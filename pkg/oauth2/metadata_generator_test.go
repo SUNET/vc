@@ -33,6 +33,9 @@ func TestGenerateMetadata(t *testing.T) {
 				assert.Contains(t, metadata.ResponseTypesSupported, "code")
 				assert.Contains(t, metadata.CodeChallengeMethodsSupported, "S256")
 				assert.Contains(t, metadata.DPOPSigningALGValuesSupported, "ES256")
+				// A wallet holding an ES384 DPoP key has no way to use it
+				// unless the authorization server says it accepts one.
+				assert.Contains(t, metadata.DPOPSigningALGValuesSupported, "ES384")
 			},
 		},
 		{

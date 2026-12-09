@@ -93,7 +93,7 @@ func GenerateMetadata(cfg *MetadataConfig) *AuthorizationServerMetadata {
 		ClientAttestationPoPSigningALGValuesSupported: attestationPoPALGs,
 		ResponseTypesSupported:                        []string{"code"},
 		CodeChallengeMethodsSupported:                 []string{"S256"},
-		DPOPSigningALGValuesSupported:                 []string{"ES256"},
+		DPOPSigningALGValuesSupported:                 []string{"ES256", "ES384"},
 	}
 }
 

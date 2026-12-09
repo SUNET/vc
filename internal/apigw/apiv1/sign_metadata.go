@@ -154,8 +154,11 @@ func (c *Client) StartSignedMetadataRefresher(ctx context.Context) {
 func (c *Client) refreshSignedMetadata(ctx context.Context) (cached int) {
 	var unreachable bool
 
-	// Refresh VCI metadata
-	vci, err := c.signMetadataViaIssuer(ctx, c.issuerMetadata, "vci-issuer", c.issuerMetadata.CredentialIssuer)
+	// Refresh VCI metadata. The published document, so the signed copy and
+	// the unsigned one state the same algorithms - see
+	// credential_signing_algs.go.
+	published := c.issuerMetadataForPublication(ctx)
+	vci, err := c.signMetadataViaIssuer(ctx, published, "vci-issuer", published.CredentialIssuer)
 	if err != nil {
 		if isGRPCUnavailable(err) {
 			unreachable = true
