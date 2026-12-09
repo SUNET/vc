@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+
+	"github.com/SUNET/vc/pkg/nymauth"
 )
 
 // ErrNativeNotBuilt is what every native entry point returns in a build
@@ -26,9 +28,23 @@ type CircuitParams struct {
 	SigCircuitID  string
 }
 
-// coordinateBytes is the width of a P-256 coordinate, which is how the
-// circuits take Q: big-endian, fixed width, never minimally encoded.
+// coordinateBytes is the coordinate width THIS C ABI takes, which is
+// how it takes Q: big-endian, fixed width, never minimally encoded.
+//
+// A property of the ABI and not of nym_auth: NymAuthCRequest declares
+// uint8_t[32] for each coordinate, so this library carries a P-256 key
+// and nothing else, whatever the catalog can express. Native refuses
+// any other algorithm by name rather than truncating or padding a
+// coordinate into these arrays.
 const coordinateBytes = 32
+
+// abiAlgorithm is the only signature algorithm this C ABI can carry.
+//
+// Named rather than inferred from coordinateBytes alone, because the
+// width is what the arrays hold and the algorithm is what an operator
+// configured; an error that says "this build takes ESP256" points at
+// the allowlist entry, where the fix is.
+const abiAlgorithm = nymauth.AlgES256
 
 // Bounds on the transcript seed THIS C ABI takes, from
 // zk_cred_longfellow_nymauth.h.
@@ -72,6 +88,22 @@ type NativeRequest struct {
 func (r Request) Native() (NativeRequest, error) {
 	if err := r.Check(); err != nil {
 		return NativeRequest{}, err
+	}
+
+	// Check has already agreed the issuer key and IssuerAlg name one
+	// curve; what is left is whether this ABI can carry it.
+	issuerAlg, _, err := nymauth.CheckAlgorithmPair(r.IssuerAlg, r.DeviceAlg)
+	if err != nil {
+		return NativeRequest{}, err
+	}
+	if issuerAlg.ID != abiAlgorithm {
+		// Refused here rather than at the coordinate fill, which
+		// would report a 48-byte P-384 coordinate as "too wide" and
+		// leave an operator looking at a key rather than at the entry
+		// that selected this library.
+		return NativeRequest{}, fmt.Errorf(
+			"nymauth: this circuit library's C ABI carries a %d-byte coordinate, which is %s; the selected circuit is built for %s",
+			coordinateBytes, abiAlgorithm, issuerAlg.ID)
 	}
 
 	timeStr, err := r.TimeString()
@@ -130,7 +162,7 @@ func fillCoordinate(dst []byte, v *big.Int) error {
 		return fmt.Errorf("negative")
 	}
 	if byteLen := (v.BitLen() + 7) / 8; byteLen > len(dst) {
-		return fmt.Errorf("%d bytes wide; a P-256 coordinate is at most %d", byteLen, len(dst))
+		return fmt.Errorf("%d bytes wide; this ABI's coordinate is at most %d", byteLen, len(dst))
 	}
 	v.FillBytes(dst)
 	return nil

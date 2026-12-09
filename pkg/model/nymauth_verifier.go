@@ -142,6 +142,44 @@ type NymAuthCircuit struct {
 	// reads as an innocent subject.
 	Config string `yaml:"config" doc_example:"\"known-offender-matching-ssc\""`
 
+	// IssuerAlg is the algorithm the ISSUER's signature over the
+	// credential is made with, as the zk-circuits catalog names it:
+	// a fully-specified identifier per RFC 9864, "ESP256" or
+	// "ESP384".
+	//
+	// A circuit is built for ONE algorithm. The curve is compiled
+	// into its arithmetic, so a P-384 build is a different artifact
+	// from the P-256 build of the same system and configuration, and
+	// the two can be allowed side by side - which is why this selects
+	// a build rather than describing the one that was selected. The
+	// issuer key resolved off a credential's own trusted chain is
+	// what picks between them.
+	//
+	// OPTIONAL, and absent means "ESP256". These fields postdate the
+	// first published circuits, every one of which is a P-256 build,
+	// so an allowlist written before them means P-256 throughout and
+	// keeps working unchanged. An identifier this build does not
+	// implement is refused and never read as the default: see
+	// nymauth.ResolveAlgorithm.
+	IssuerAlg string `yaml:"issuer_alg,omitempty" doc_example:"\"ESP256\""`
+
+	// DeviceAlg is the algorithm the DEVICE's signature is made with
+	// - the one binding a presentation to the holder - named the same
+	// way, and OPTIONAL with the same "ESP256" default.
+	//
+	// It is what the challenge's COSE protected header is built from,
+	// so naming the wrong one derives a challenge the prover never
+	// computed and every proof is refused without saying why.
+	//
+	// It must equal IssuerAlg. The catalog can express a mixed pair,
+	// and whether such a circuit handles both natively or emulates
+	// one is open
+	// (https://github.com/sirosfoundation/go-zk-circuits/issues/48);
+	// until it is decided, a verifier that picked one side would
+	// check half the statement against the wrong arithmetic, so a
+	// mixed pair is refused at startup.
+	DeviceAlg string `yaml:"device_alg,omitempty" doc_example:"\"ESP256\""`
+
 	// HashCircuitID and SigCircuitID are the descriptor's circuit ids,
 	// hex as the catalog writes them.
 	//

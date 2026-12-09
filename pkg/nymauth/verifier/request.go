@@ -2,7 +2,6 @@ package verifier
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -76,6 +75,23 @@ type Request struct {
 	// VerifierInput is SHA-256 of the configured verifier_id, prefix
 	// included - never derived from client_id. See VerifierInput.
 	VerifierInput [32]byte
+
+	// IssuerAlg and DeviceAlg are the two signature algorithms the
+	// selected circuit build was built for, as fully-specified
+	// identifiers (RFC 9864). Empty means nymauth.DefaultAlgorithm.
+	//
+	// From the allowlist ENTRY that was selected, not from anything
+	// the holder sent. They are what the issuer key is checked
+	// against and what the challenge's COSE header is built from, so
+	// a value the holder could influence would let a presentation
+	// choose the arithmetic it is checked under.
+	//
+	// They are not independent of IssuerKey: Check refuses a key
+	// whose curve is not IssuerAlg's, which is how a credential that
+	// resolved to a P-384 issuer cannot be verified against a P-256
+	// build.
+	IssuerAlg string
+	DeviceAlg string
 }
 
 // TimeLayout is how the circuits take T for an mdoc: 20 ASCII bytes.
@@ -87,7 +103,7 @@ const TimeLayout = "2006-01-02T15:04:05Z"
 //
 // Derived, never a field. See SessionTranscript.
 func (r Request) E2() ([32]byte, error) {
-	return MdocChallengeDigest(r.SessionTranscript, r.DocType)
+	return MdocChallengeDigest(r.SessionTranscript, r.DocType, r.DeviceAlg)
 }
 
 // VerifierInput returns SHA-256 of the verifier_id exactly as published.
@@ -115,13 +131,25 @@ func (r Request) Check() error {
 	if r.IssuerKey.Curve == nil {
 		// Checked before the comparison below, which would otherwise
 		// dereference it to name the curve in the error: a zero
-		// ecdsa.PublicKey fails the P-256 test and then panics while
+		// ecdsa.PublicKey fails the curve test and then panics while
 		// explaining why. A caller handed an incomplete key needs an
 		// error, not a crash.
 		return fmt.Errorf("nymauth: the issuer key names no curve")
 	}
-	if r.IssuerKey.Curve != elliptic.P256() {
-		return fmt.Errorf("nymauth: the issuer key is on %s; the circuits are built for P-256", r.IssuerKey.Curve.Params().Name)
+	issuerAlg, _, err := nymauth.CheckAlgorithmPair(r.IssuerAlg, r.DeviceAlg)
+	if err != nil {
+		return err
+	}
+	if r.IssuerKey.Curve != issuerAlg.Curve {
+		// The curve is compiled into the circuit's arithmetic, so a
+		// key on another one cannot be verified against this build at
+		// all. Named both ways round, because the two halves come
+		// from different places - the key from the credential's
+		// resolved chain, the algorithm from the operator's allowlist
+		// - and which of them is wrong is not something this package
+		// can tell.
+		return fmt.Errorf("nymauth: the issuer key is on %s; this circuit is built for %s, which is %s",
+			r.IssuerKey.Curve.Params().Name, issuerAlg.ID, issuerAlg.Curve.Params().Name)
 	}
 	if r.IssuerKey.X == nil || r.IssuerKey.Y == nil {
 		return fmt.Errorf("nymauth: the issuer key has no coordinates")

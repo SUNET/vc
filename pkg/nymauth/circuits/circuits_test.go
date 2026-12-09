@@ -52,7 +52,7 @@ func TestAllowlistResolvesAndCaches(t *testing.T) {
 
 	assert.Equal(t, []string{nymauth.SystemLongfellowNymAuth + " " + nymauth.ConfigKnownOffenderMatchingSSC}, list.Allowed())
 
-	got, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	got, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	require.NoError(t, err)
 	assert.Equal(t, "a circuit", string(got))
 
@@ -60,7 +60,7 @@ func TestAllowlistResolvesAndCaches(t *testing.T) {
 	// change the answer, because the bytes were checked once and
 	// cannot change.
 	require.NoError(t, os.Remove(entry.ArtifactPath))
-	again, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	again, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	require.NoError(t, err)
 	assert.Equal(t, got, again)
 }
@@ -74,10 +74,10 @@ func TestAllowlistRefusesAnUnknownConfiguration(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = list.Entry(nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingPSC)
+	_, err = list.Entry(nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingPSC, nymauth.AlgES256)
 	assert.ErrorIs(t, err, ErrNoSuchCircuit)
 
-	_, err = list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingPSC)
+	_, err = list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingPSC, nymauth.AlgES256)
 	assert.ErrorIs(t, err, ErrNoSuchCircuit)
 }
 
@@ -91,7 +91,7 @@ func TestAllowlistRefusesAnArtifactThatIsNotTheAllowedOne(t *testing.T) {
 		list, err := NewAllowlist(model.NymAuthCircuits{Allow: []model.NymAuthCircuit{entry}})
 		require.NoError(t, err)
 
-		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config)
+		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config, nymauth.AlgES256)
 		assert.ErrorContains(t, err, "hashes to")
 	})
 
@@ -101,7 +101,7 @@ func TestAllowlistRefusesAnArtifactThatIsNotTheAllowedOne(t *testing.T) {
 		list, err := NewAllowlist(model.NymAuthCircuits{Allow: []model.NymAuthCircuit{entry}})
 		require.NoError(t, err)
 
-		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config)
+		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config, nymauth.AlgES256)
 		assert.ErrorContains(t, err, "the allowlist says")
 	})
 
@@ -116,7 +116,7 @@ func TestAllowlistRefusesAnArtifactThatIsNotTheAllowedOne(t *testing.T) {
 		list, err := NewAllowlist(model.NymAuthCircuits{Allow: []model.NymAuthCircuit{entry}})
 		require.NoError(t, err)
 
-		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config)
+		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config, nymauth.AlgES256)
 		assert.ErrorContains(t, err, "the allowlist says")
 	})
 
@@ -126,7 +126,7 @@ func TestAllowlistRefusesAnArtifactThatIsNotTheAllowedOne(t *testing.T) {
 		list, err := NewAllowlist(model.NymAuthCircuits{Allow: []model.NymAuthCircuit{entry}})
 		require.NoError(t, err)
 
-		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config)
+		_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config, nymauth.AlgES256)
 		assert.ErrorContains(t, err, "circuit artifact")
 	})
 }
@@ -140,7 +140,8 @@ func TestAllowlistRefusesTwoBuildsForOneSystemAndConfiguration(t *testing.T) {
 	second := entryFor(t, nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, "another circuit")
 
 	_, err := NewAllowlist(model.NymAuthCircuits{Allow: []model.NymAuthCircuit{first, second}})
-	assert.ErrorContains(t, err, "a second circuit is allowed for system")
+	assert.ErrorContains(t, err, "a second circuit is allowed for "+
+		nymauth.SystemLongfellowNymAuth+" "+nymauth.ConfigKnownOffenderMatchingSSC)
 }
 
 // Both configurations may be allowed at once, which is what a
@@ -153,9 +154,9 @@ func TestAllowlistTakesBothConfigurations(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, list.Allowed(), 2)
 
-	ssc, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	ssc, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	require.NoError(t, err)
-	psc, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingPSC)
+	psc, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingPSC, nymauth.AlgES256)
 	require.NoError(t, err)
 	assert.NotEqual(t, ssc, psc, "two configurations are two different builds")
 }
@@ -206,7 +207,7 @@ func TestAllowlistOnCatalogIDs(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config)
+	_, err = list.Artifact(t.Context(), entry.SystemID, entry.Config, nymauth.AlgES256)
 	assert.ErrorContains(t, err, "cannot resolve yet")
 }
 
@@ -229,11 +230,11 @@ func TestAllowlistTakesTwoProofSystemsForOneConfiguration(t *testing.T) {
 	// builds, and the system is the only thing telling them apart -
 	// so a key that dropped it would serve one circuit's bytes to the
 	// other system's verifier.
-	fromLongfellow, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	fromLongfellow, err := list.Artifact(t.Context(), nymauth.SystemLongfellowNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	require.NoError(t, err)
 	assert.Equal(t, "the longfellow circuit", string(fromLongfellow))
 
-	fromVega, err := list.Artifact(t.Context(), nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	fromVega, err := list.Artifact(t.Context(), nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	require.NoError(t, err)
 	assert.Equal(t, "the vega circuit", string(fromVega))
 }
@@ -248,10 +249,10 @@ func TestAllowlistDoesNotServeOneSystemForAnother(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	_, err = list.Entry(nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	_, err = list.Entry(nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	assert.ErrorIs(t, err, ErrNoSuchCircuit)
 
-	_, err = list.Artifact(t.Context(), nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+	_, err = list.Artifact(t.Context(), nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 	assert.ErrorIs(t, err, ErrNoSuchCircuit)
 }
 
@@ -330,7 +331,7 @@ func TestAllowlistAppliesCircuitParametersPerSystem(t *testing.T) {
 		list, err := NewAllowlist(model.NymAuthCircuits{Allow: []model.NymAuthCircuit{entry}})
 		require.NoError(t, err)
 
-		got, err := list.Artifact(t.Context(), nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC)
+		got, err := list.Artifact(t.Context(), nymauth.SystemVegaNymAuth, nymauth.ConfigKnownOffenderMatchingSSC, nymauth.AlgES256)
 		require.NoError(t, err)
 		assert.Equal(t, "the vega shapes", string(got))
 	})

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/SUNET/vc/pkg/nymauth"
 	"os"
 	"testing"
 
@@ -90,7 +91,7 @@ func TestChallengeMatchesTheSharedVectors(t *testing.T) {
 			assert.Equal(t, tc.SessionTranscriptHex, hex.EncodeToString(transcript),
 				"the session transcript must be the bytes the provers bind to")
 
-			e2, err := MdocE2(tc.Origin, tc.Nonce, tc.DocType, thumbprint)
+			e2, err := MdocE2(tc.Origin, tc.Nonce, tc.DocType, thumbprint, nymauth.AlgES256)
 			require.NoError(t, err)
 			assert.Equal(t, tc.ChallengeDigestHex, hex.EncodeToString(e2[:]),
 				"e2 must be the digest the provers prove against")
@@ -102,7 +103,7 @@ func TestChallengeMatchesTheSharedVectors(t *testing.T) {
 			transcript, err := hex.DecodeString(tc.SessionTranscriptHex)
 			require.NoError(t, err)
 
-			digest, err := MdocChallengeDigest(transcript, tc.DocType)
+			digest, err := MdocChallengeDigest(transcript, tc.DocType, nymauth.AlgES256)
 			require.NoError(t, err)
 			assert.Equal(t, tc.ChallengeDigestHex, hex.EncodeToString(digest[:]))
 		})
@@ -128,7 +129,7 @@ func TestNoMinimumTranscriptLength(t *testing.T) {
 		if shortest == 0 || len(transcript) < shortest {
 			shortest = len(transcript)
 		}
-		_, err = MdocChallengeDigest(transcript, tc.DocType)
+		_, err = MdocChallengeDigest(transcript, tc.DocType, nymauth.AlgES256)
 		require.NoErrorf(t, err, "a %d-byte transcript is accepted by Vega and must not be refused here", len(transcript))
 	}
 	assert.Less(t, shortest, 32,
@@ -154,12 +155,12 @@ func TestChallengeRefusesWhatTheProversRefuse(t *testing.T) {
 					require.NoError(t, err)
 					thumbprint = decoded
 				}
-				_, err := MdocE2(tc.Origin, tc.Nonce, tc.DocType, thumbprint)
+				_, err := MdocE2(tc.Origin, tc.Nonce, tc.DocType, thumbprint, nymauth.AlgES256)
 				assert.Error(t, err, "the provers refuse this input")
 			case "digest":
 				transcript, err := hex.DecodeString(tc.SessionTranscriptHex)
 				require.NoError(t, err)
-				_, err = MdocChallengeDigest(transcript, tc.DocType)
+				_, err = MdocChallengeDigest(transcript, tc.DocType, nymauth.AlgES256)
 				assert.Error(t, err, "the provers refuse this transcript")
 			default:
 				t.Fatalf("unknown reject op %q; this test is not covering it", tc.Op)
@@ -191,7 +192,7 @@ func TestChallengeRefusesAnIllFormedTranscript(t *testing.T) {
 			raw, err := hex.DecodeString(encoded)
 			require.NoError(t, err)
 
-			_, err = MdocChallengeDigest(raw, "eu.europa.ec.eudi.nym_auth.1")
+			_, err = MdocChallengeDigest(raw, "eu.europa.ec.eudi.nym_auth.1", nymauth.AlgES256)
 			assert.Error(t, err, "an ill-formed transcript must be refused, not hashed")
 		})
 	}

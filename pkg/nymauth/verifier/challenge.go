@@ -18,14 +18,31 @@ import (
 	"fmt"
 
 	"github.com/SUNET/vc/pkg/mdoc"
+	"github.com/SUNET/vc/pkg/nymauth"
 
 	"github.com/fxamacker/cbor/v2"
 )
 
-// coseProtectedES256 is the COSE protected header the circuits fix for
-// the device signature: {1: -7}, ES256. Serialised, because that is what
-// the Sig_structure carries.
-var coseProtectedES256 = []byte{0xa1, 0x01, 0x26}
+// deviceCOSEProtected is the COSE protected header a device signature
+// over deviceAlg carries, which is what the Sig_structure holds.
+//
+// From the algorithm the circuit was built for rather than fixed at
+// ES256. The header is part of the bytes the device signed, so it is
+// part of the challenge digest: a P-384 build's device signature
+// carries {1: -35}, and deriving its challenge with {1: -7} produces
+// an e2 the prover never computed. That failure looks exactly like a
+// bad proof, which is why this follows the build rather than a
+// constant.
+//
+// See nymauth.SignatureAlgorithm.COSEProtected for why these are the
+// deprecated polymorphic COSE values and must stay that way.
+func deviceCOSEProtected(deviceAlg string) ([]byte, error) {
+	alg, err := nymauth.ResolveAlgorithm(deviceAlg)
+	if err != nil {
+		return nil, err
+	}
+	return alg.COSEProtected, nil
+}
 
 // MinNonceChars is the shortest request nonce the challenge accepts.
 //
@@ -89,7 +106,14 @@ func MdocSessionTranscript(origin, nonce string, jwkThumbprint []byte) ([]byte, 
 // than being re-derived here, because this has to be byte-identical to
 // what the wallet signed and a second implementation of a CBOR shape is
 // how two of them drift apart.
-func MdocChallenge(sessionTranscript []byte, docType string) ([]byte, error) {
+// deviceAlg names the algorithm the circuit's device signature is
+// made with, as a fully-specified identifier; empty means
+// nymauth.DefaultAlgorithm, which is every circuit published so far.
+func MdocChallenge(sessionTranscript []byte, docType, deviceAlg string) ([]byte, error) {
+	protected, err := deviceCOSEProtected(deviceAlg)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkSessionTranscript(sessionTranscript); err != nil {
 		return nil, err
 	}
@@ -112,7 +136,7 @@ func MdocChallenge(sessionTranscript []byte, docType string) ([]byte, error) {
 	// AAD is empty and the payload is the DeviceAuthenticationBytes.
 	message, err := encoder.Marshal([]any{
 		"Signature1",
-		coseProtectedES256,
+		protected,
 		[]byte{},
 		deviceAuth,
 	})
@@ -123,8 +147,8 @@ func MdocChallenge(sessionTranscript []byte, docType string) ([]byte, error) {
 }
 
 // MdocChallengeDigest is SHA-256 of MdocChallenge: the circuits' e2.
-func MdocChallengeDigest(sessionTranscript []byte, docType string) ([32]byte, error) {
-	message, err := MdocChallenge(sessionTranscript, docType)
+func MdocChallengeDigest(sessionTranscript []byte, docType, deviceAlg string) ([32]byte, error) {
+	message, err := MdocChallenge(sessionTranscript, docType, deviceAlg)
 	if err != nil {
 		return [32]byte{}, err
 	}
@@ -134,12 +158,12 @@ func MdocChallengeDigest(sessionTranscript []byte, docType string) ([32]byte, er
 // MdocE2 derives the transcript from this session and returns its
 // challenge digest - the two steps the native bindings call
 // nymauth_derive_challenge and nymauth_challenge_digest.
-func MdocE2(origin, nonce, docType string, jwkThumbprint []byte) ([32]byte, error) {
+func MdocE2(origin, nonce, docType string, jwkThumbprint []byte, deviceAlg string) ([32]byte, error) {
 	transcript, err := MdocSessionTranscript(origin, nonce, jwkThumbprint)
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return MdocChallengeDigest(transcript, docType)
+	return MdocChallengeDigest(transcript, docType, deviceAlg)
 }
 
 // checkSessionTranscript refuses a transcript that is not exactly one
