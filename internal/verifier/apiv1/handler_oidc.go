@@ -582,7 +582,7 @@ func (c *Client) GetDiscoveryMetadata(ctx context.Context) (*DiscoveryMetadata, 
 		RegistrationEndpoint:             registrationEndpoint,
 		ResponseTypesSupported:           []string{"code", "id_token", "token id_token"},
 		SubjectTypesSupported:            []string{"public", "pairwise"},
-		IDTokenSigningAlgValuesSupported: []string{"RS256", "ES256"},
+		IDTokenSigningAlgValuesSupported: []string{"RS256", "ES256", "ES384"},
 		ScopesSupported:                  []string{"openid", "profile", "email"},
 		ClaimsSupported: []string{
 			"sub", "name", "given_name", "family_name", "email",

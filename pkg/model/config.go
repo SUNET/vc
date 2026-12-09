@@ -1695,6 +1695,18 @@ type DynamicRegistrationAuthConfig struct {
 	JWT *DynamicRegistrationJWTAuthConfig `yaml:"jwt,omitempty" validate:"required_if=Mode jwt"`
 }
 
+// DefaultRegistrationTokenSigningAlgs is the set of JWT signing
+// algorithms a dynamic-registration endpoint accepts when the deployment
+// names none.
+//
+// It must stay equal to the allowed_signing_algs struct-tag default
+// on DynamicRegistrationJWTAuthConfig, which creasty/defaults applies
+// on config load; a config value built without that pass falls back to
+// this instead, and the two disagreeing would make the accepted set
+// depend on how the config was assembled. TestAllowedSigningAlgsDefaultMatchesTheTag holds them
+// together. Asymmetric only, for the reason given on the field.
+var DefaultRegistrationTokenSigningAlgs = []string{"RS256", "ES256", "ES384"}
+
 // DynamicRegistrationJWTAuthConfig configures JWT verification for registration authorization.
 type DynamicRegistrationJWTAuthConfig struct {
 	// JWKSURI is the URL to fetch signing keys from.
@@ -1726,7 +1738,7 @@ type DynamicRegistrationJWTAuthConfig struct {
 	// same hole with no key at all. Unrecognised algorithms are refused for
 	// the same reason rather than forwarded to go-oidc, which is how the
 	// symmetric family would get in.
-	AllowedSigningAlgs []string `yaml:"allowed_signing_algs,omitempty" validate:"omitempty,dive,asymmetric_jws_alg" default:"[\"RS256\",\"ES256\"]"`
+	AllowedSigningAlgs []string `yaml:"allowed_signing_algs,omitempty" validate:"omitempty,dive,asymmetric_jws_alg" default:"[\"RS256\",\"ES256\",\"ES384\"]"`
 
 	// ClockSkewSeconds is how far the token's exp may lie in the past and
 	// still be accepted, for a client whose clock runs behind ours.
@@ -3849,6 +3861,71 @@ func (cfg *Cfg) ResolveVCTUrls(apigwPublicURL string) error {
 	return nil
 }
 
+// defaultCredentialSigningAlgs is what an issuer advertises per credential
+// configuration when the deployment states no
+// credential_signing_alg_values_supported of its own.
+var defaultCredentialSigningAlgs = []string{"ES256", "ES384", "RS256"}
+
+// coseAlgByJOSEName maps the JOSE algorithm names an operator writes in
+// credential_signing_alg_values_supported to the COSE identifiers an
+// mso_mdoc credential configuration publishes instead.
+//
+// Only the algorithms ISO/IEC 18013-5 permits for an MSO signature are
+// listed: its "Signing method and structure for MSO" clause names
+// exactly ES256, ES384, ES512 and EdDSA, as defined in RFC 9053. The RSA
+// families have COSE identifiers too, but an mdoc cannot be signed with
+// one, so a deployment that names RS256 has named an algorithm its
+// mso_mdoc scopes will never use.
+var coseAlgByJOSEName = map[string]int64{
+	"ES256": mdoc.AlgorithmES256,
+	"ES384": mdoc.AlgorithmES384,
+	"ES512": mdoc.AlgorithmES512,
+	"EdDSA": mdoc.AlgorithmEdDSA,
+}
+
+// CredentialSigningAlgValues renders algNames in the identifier space
+// format uses.
+//
+// OpenID4VCI's ISO mdoc format profile states
+// credential_signing_alg_values_supported in COSE algorithm identifiers -
+// the integers of the IANA COSE Algorithms registry - while the JWT-based
+// formats use the JOSE names of RFC 7518. The published field is []any for
+// exactly that reason; pkg/openid4vci's loader path already refuses to
+// apply a JOSE-named issuer default to an mso_mdoc configuration for it.
+// Advertising "ES256" on an mso_mdoc configuration names nothing a wallet
+// can resolve, so each name is translated rather than copied.
+//
+// A name with no mdoc-permitted COSE identifier is dropped from an
+// mso_mdoc configuration rather than passed through: the alternative is
+// publishing a value in the wrong identifier space, which is the defect
+// this exists to remove. A deployment whose list is entirely such names
+// gets no parameter on its mso_mdoc scopes, which OpenID4VCI allows.
+func CredentialSigningAlgValues(format string, algNames []string) []any {
+	// A "jwp" credential is signed with the deployment's BBS key, which is
+	// configured separately from the issuer's signing key and is not in its
+	// JWKS. Whatever a deployment names for the JWS-based formats says
+	// nothing about it, so the member - which is OPTIONAL - is left off
+	// rather than filled with an algorithm this format never uses.
+	if format == "jwp" {
+		return nil
+	}
+
+	values := make([]any, 0, len(algNames))
+	for _, alg := range algNames {
+		if format != "mso_mdoc" {
+			values = append(values, alg)
+			continue
+		}
+		if coseAlg, ok := coseAlgByJOSEName[alg]; ok {
+			values = append(values, coseAlg)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return values
+}
+
 // applyCommonCredentialConfig sets the fields of CredentialConfigurationsSupported
 // that are identical across every credential format (binding methods, signing
 // algorithms, proof types), so format-specific branches in Generate only need
@@ -3861,17 +3938,13 @@ func (cfg *IssuerMetadata) applyCommonCredentialConfig(credConfig *openid4vci.Cr
 		credConfig.CryptographicBindingMethodsSupported = []string{"jwk"}
 	}
 
-	// Set credential signing algorithms from configuration
-	// These must be explicitly configured to match the Issuer service's capabilities
-	if len(cfg.CredentialSigningAlgValuesSupported) > 0 {
-		credConfig.CredentialSigningAlgValuesSupported = make([]any, len(cfg.CredentialSigningAlgValuesSupported))
-		for i, alg := range cfg.CredentialSigningAlgValuesSupported {
-			credConfig.CredentialSigningAlgValuesSupported[i] = alg
-		}
-	} else {
-		// Default to common algorithms if not configured
-		credConfig.CredentialSigningAlgValuesSupported = []any{"ES256", "ES384", "RS256"}
+	// Set credential signing algorithms from configuration, in the
+	// identifier space this credential's format uses.
+	algNames := cfg.CredentialSigningAlgValuesSupported
+	if len(algNames) == 0 {
+		algNames = defaultCredentialSigningAlgs
 	}
+	credConfig.CredentialSigningAlgValuesSupported = CredentialSigningAlgValues(credConfig.Format, algNames)
 
 	proofAlgs := cfg.ProofSigningAlgValuesSupported
 	if len(proofAlgs) == 0 {

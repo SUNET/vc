@@ -893,3 +893,91 @@ func TestJWTValidateDistinguishesKeySetOutageFromBadToken(t *testing.T) {
 		require.NoError(t, validatorFor(t, srv.URL).Validate(t.Context(), signed(t, registerAudience)))
 	})
 }
+
+// TestRegistrationAuthJWTModeDefaultAcceptsES384 exercises the fallback in
+// newJWTBearerValidator, not just the constant behind it: a deployment whose
+// dynamic_registration_auth.jwt block names no allowed_signing_algs - so the
+// value never passed through defaults.Set - still accepts an ES384-signed
+// registration token, and a deployment that names RS256 alone still refuses
+// one.
+func TestRegistrationAuthJWTModeDefaultAcceptsES384(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	privateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	// Built here rather than in the handler, for the reason
+	// TestRegistrationAuthMiddlewareJWTMode gives.
+	key, err := jwk.Import(privateKey.Public())
+	require.NoError(t, err)
+	require.NoError(t, key.Set(jwk.KeyIDKey, jwtKid))
+	require.NoError(t, key.Set(jwk.AlgorithmKey, "ES384"))
+	set := jwk.NewSet()
+	require.NoError(t, set.AddKey(key))
+	jwksJSON, err := json.Marshal(set)
+	require.NoError(t, err)
+
+	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwksJSON)
+	}))
+	defer jwksServer.Close()
+
+	token := jwt.NewWithClaims(jwt.SigningMethodES384, jwt.MapClaims{
+		"iss": issuerExampleURL,
+		"aud": registerAudience,
+		"sub": "client-reg-admin",
+		"exp": time.Now().Add(5 * time.Minute).Unix(),
+		"iat": time.Now().Unix(),
+	})
+	token.Header["kid"] = jwtKid
+	signed, err := token.SignedString(privateKey)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		algs     []string
+		expected int
+	}{
+		{
+			name:     "no allowed_signing_algs configured",
+			algs:     nil,
+			expected: http.StatusNoContent,
+		},
+		{
+			name:     "allowed_signing_algs names RS256 alone",
+			algs:     []string{"RS256"},
+			expected: http.StatusUnauthorized,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &model.Cfg{
+				Verifier: &model.Verifier{
+					Outbound: model.VerifierOutbound{OIDCProvider: &model.OIDCOP{
+						DynamicRegistrationAuth: &model.DynamicRegistrationAuthConfig{
+							Mode: "jwt",
+							JWT: &model.DynamicRegistrationJWTAuthConfig{
+								JWKSURI:            jwksServer.URL,
+								Issuer:             issuerExampleURL,
+								Audience:           registerAudience,
+								AllowedSigningAlgs: tc.algs,
+							},
+						},
+					}},
+				},
+			}
+
+			mw, err := NewRegistrationAuthMiddleware(cfg, logger.NewSimple("test"))
+			require.NoError(t, err)
+
+			r := gin.New()
+			r.POST(registerPath, mw, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+			req := httptest.NewRequest(http.MethodPost, registerPath, nil)
+			req.Header.Set("Authorization", "Bearer "+signed)
+			resp := httptest.NewRecorder()
+			r.ServeHTTP(resp, req)
+			assert.Equal(t, tc.expected, resp.Code)
+		})
+	}
+}

@@ -698,7 +698,10 @@ func newJWTBearerValidator(cfg *model.DynamicRegistrationJWTAuthConfig) (*jwtBea
 
 	algs := cfg.AllowedSigningAlgs
 	if len(algs) == 0 {
-		algs = []string{"RS256", "ES256"}
+		// The struct-tag default, for a config value that never passed
+		// through defaults.Set. Shared rather than restated, so the
+		// accepted set cannot depend on how the config was assembled.
+		algs = model.DefaultRegistrationTokenSigningAlgs
 	}
 
 	// NOTE: Introspection mode is intentionally deferred.

@@ -2643,6 +2643,9 @@ func TestGetDiscoveryMetadata(t *testing.T) {
 	assert.Contains(t, metadata.SubjectTypesSupported, "pairwise")
 	assert.Contains(t, metadata.IDTokenSigningAlgValuesSupported, "RS256")
 	assert.Contains(t, metadata.IDTokenSigningAlgValuesSupported, "ES256")
+	// An ES384 signing key cannot be used by a relying party that was
+	// never told this OP would sign with one.
+	assert.Contains(t, metadata.IDTokenSigningAlgValuesSupported, "ES384")
 
 	// Verify standard scopes
 	assert.Contains(t, metadata.ScopesSupported, "openid")

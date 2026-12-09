@@ -74,7 +74,9 @@ type Service struct {
 	AdminIDToken Cache[string]
 
 	// SignedMetadata caches signed_metadata JWTs produced by the issuer.
-	// Key is the metadata type (e.g. "vci", "oauth2"); value is the signed JWT string.
+	// The key is the metadata type ("vci", "oauth2") and a digest of the
+	// document signed, so a signature is only ever served with the document
+	// it attests; the value is the signed JWT string.
 	// TTL is 1 hour; a background ticker refreshes every 55 minutes.
 	SignedMetadata Cache[string]
 
