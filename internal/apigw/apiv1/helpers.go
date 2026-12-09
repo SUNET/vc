@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/SUNET/vc/pkg/mdoc"
 	"github.com/SUNET/vc/pkg/openid4vci"
 	"github.com/SUNET/vc/pkg/openid4vp"
 )
@@ -89,9 +90,16 @@ func deriveVPFormatsFromMetadata(metadata *openid4vci.CredentialIssuerMetadataPa
 			result.MsoMdoc.IssuerAuthAlgValues = append(result.MsoMdoc.IssuerAuthAlgValues, alg)
 		}
 		sort.Ints(result.MsoMdoc.IssuerAuthAlgValues)
-		// DeviceAuth typically uses the same algorithms
-		result.MsoMdoc.DeviceAuthAlgValues = make([]int, len(result.MsoMdoc.IssuerAuthAlgValues))
-		copy(result.MsoMdoc.DeviceAuthAlgValues, result.MsoMdoc.IssuerAuthAlgValues)
+		// DeviceAuth is the DEVICE's signature, not the issuer's, so it
+		// is what this verifier can check and not what the issuer signs
+		// with. Copying the issuer's list here meant an issuer whose key
+		// is P-384 advertised deviceauth_alg_values [-35] and excluded
+		// every ordinary mdoc bound to an ES256 hardware key.
+		result.MsoMdoc.DeviceAuthAlgValues = make([]int, 0, len(mdoc.DeviceAuthAlgorithms))
+		for _, alg := range mdoc.DeviceAuthAlgorithms {
+			result.MsoMdoc.DeviceAuthAlgValues = append(result.MsoMdoc.DeviceAuthAlgValues, int(alg))
+		}
+		sort.Ints(result.MsoMdoc.DeviceAuthAlgValues)
 	}
 
 	return result

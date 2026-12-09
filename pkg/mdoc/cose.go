@@ -29,7 +29,25 @@ const (
 	AlgorithmES384 int64 = -35 // ECDSA w/ SHA-384, P-384
 	AlgorithmES512 int64 = -36 // ECDSA w/ SHA-512, P-521
 	AlgorithmEdDSA int64 = -8  // EdDSA
+)
 
+// DeviceAuthAlgorithms are the COSE algorithms this package verifies a
+// DeviceAuth signature with, which is what a verifier advertises as
+// deviceauth_alg_values.
+//
+// It is a property of this implementation and of ISO/IEC 18013-5, whose
+// "Signing method and structure for MSO" clause names exactly these four,
+// as defined in RFC 9053. It is NOT a property of the issuer's own key:
+// an issuer signing an MSO with ES384 still receives mdocs from devices
+// holding ES256 keys, and verifies them here.
+var DeviceAuthAlgorithms = []int64{
+	AlgorithmES256,
+	AlgorithmES384,
+	AlgorithmES512,
+	AlgorithmEdDSA,
+}
+
+const (
 	// MAC algorithms
 	AlgorithmHMAC256 int64 = 5 // HMAC w/ SHA-256
 	AlgorithmHMAC384 int64 = 6 // HMAC w/ SHA-384

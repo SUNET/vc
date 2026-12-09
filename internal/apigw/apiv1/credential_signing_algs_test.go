@@ -164,3 +164,46 @@ func TestIssuerMetadataForPublication_JWKSWithoutAlg(t *testing.T) {
 	assert.Equal(t, []any{"ES256", "ES384", "RS256"},
 		published.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported)
 }
+
+// TestIssuerMetadataForPublication_LeavesJWPAlone is the one format whose
+// credentials the issuer's signing key does not sign: a "jwp" credential is
+// signed with the deployment's BBS key, which is configured separately and
+// is not in the issuer's JWKS.
+func TestIssuerMetadataForPublication_LeavesJWPAlone(t *testing.T) {
+	issuer := &jwksIssuerClient{algs: []string{"ES384"}}
+	c := signingAlgTestClient(t, issuer, nil)
+	c.issuerMetadata.CredentialConfigurationsSupported["bbs"] = openid4vci.CredentialConfigurationsSupported{
+		Format:                              "jwp",
+		CredentialSigningAlgValuesSupported: []any{"ES256"},
+	}
+
+	published := c.issuerMetadataForPublication(context.Background())
+	require.NotNil(t, published)
+
+	assert.Nil(t, published.CredentialConfigurationsSupported["bbs"].CredentialSigningAlgValuesSupported,
+		"a jwp scope states no credential_signing_alg_values_supported rather than the issuer key's algorithm")
+	assert.Equal(t, []any{"ES384"},
+		published.CredentialConfigurationsSupported["pid"].CredentialSigningAlgValuesSupported,
+		"the JWS-based scopes still resolve")
+}
+
+// TestDeviceAuthAlgValuesDoNotFollowTheIssuerKey is the second half of the
+// same mistake: deviceauth_alg_values is what this verifier accepts from a
+// device, and an issuer on P-384 still receives mdocs from ES256 hardware
+// keys.
+func TestDeviceAuthAlgValuesDoNotFollowTheIssuerKey(t *testing.T) {
+	issuer := &jwksIssuerClient{algs: []string{"ES384"}}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	published := c.issuerMetadataForPublication(context.Background())
+	require.NotNil(t, published)
+
+	formats := deriveVPFormatsFromMetadata(published)
+	require.NotNil(t, formats.MsoMdoc)
+
+	assert.Equal(t, []int{int(mdoc.AlgorithmES384)}, formats.MsoMdoc.IssuerAuthAlgValues,
+		"issuerauth_alg_values is the issuer's own key")
+	assert.Contains(t, formats.MsoMdoc.DeviceAuthAlgValues, int(mdoc.AlgorithmES256),
+		"a P-384 issuer still accepts a device holding an ES256 key")
+	assert.Contains(t, formats.MsoMdoc.DeviceAuthAlgValues, int(mdoc.AlgorithmES384))
+}

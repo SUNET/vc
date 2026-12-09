@@ -3901,6 +3901,15 @@ var coseAlgByJOSEName = map[string]int64{
 // this exists to remove. A deployment whose list is entirely such names
 // gets no parameter on its mso_mdoc scopes, which OpenID4VCI allows.
 func CredentialSigningAlgValues(format string, algNames []string) []any {
+	// A "jwp" credential is signed with the deployment's BBS key, which is
+	// configured separately from the issuer's signing key and is not in its
+	// JWKS. Whatever a deployment names for the JWS-based formats says
+	// nothing about it, so the member - which is OPTIONAL - is left off
+	// rather than filled with an algorithm this format never uses.
+	if format == "jwp" {
+		return nil
+	}
+
 	values := make([]any, 0, len(algNames))
 	for _, alg := range algNames {
 		if format != "mso_mdoc" {

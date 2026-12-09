@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/SUNET/vc/pkg/mdoc"
 	"github.com/SUNET/vc/pkg/openid4vci"
 	"github.com/SUNET/vc/pkg/openid4vp"
 
@@ -93,7 +94,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			expected: &openid4vp.VPFormatsSupported{
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-7, -35},
-					DeviceAuthAlgValues: []int{-7, -35},
 				},
 			},
 		},
@@ -123,7 +123,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 				},
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-7},
-					DeviceAuthAlgValues: []int{-7},
 				},
 			},
 		},
@@ -234,7 +233,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			expected: &openid4vp.VPFormatsSupported{
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-7, -35},
-					DeviceAuthAlgValues: []int{-7, -35},
 				},
 			},
 		},
@@ -251,7 +249,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			expected: &openid4vp.VPFormatsSupported{
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-7, -35},
-					DeviceAuthAlgValues: []int{-7, -35},
 				},
 			},
 		},
@@ -268,7 +265,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			expected: &openid4vp.VPFormatsSupported{
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-7, -35},
-					DeviceAuthAlgValues: []int{-7, -35},
 				},
 			},
 		},
@@ -285,7 +281,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			expected: &openid4vp.VPFormatsSupported{
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-7, -35},
-					DeviceAuthAlgValues: []int{-7, -35},
 				},
 			},
 		},
@@ -302,7 +297,6 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			expected: &openid4vp.VPFormatsSupported{
 				MsoMdoc: &openid4vp.MsoMdocFormat{
 					IssuerAuthAlgValues: []int{-37, -35, -8, -7},
-					DeviceAuthAlgValues: []int{-37, -35, -8, -7},
 				},
 			},
 		},
@@ -328,7 +322,15 @@ func TestDeriveVPFormatsFromMetadata(t *testing.T) {
 			} else {
 				require.NotNil(t, result.MsoMdoc)
 				assert.ElementsMatch(t, tt.expected.MsoMdoc.IssuerAuthAlgValues, result.MsoMdoc.IssuerAuthAlgValues)
-				assert.ElementsMatch(t, tt.expected.MsoMdoc.DeviceAuthAlgValues, result.MsoMdoc.DeviceAuthAlgValues)
+				// DeviceAuth is the device's signature, so it states what
+				// this verifier can check and never varies with the
+				// issuer's own algorithms - see mdoc.DeviceAuthAlgorithms.
+				deviceAuth := make([]int, 0, len(mdoc.DeviceAuthAlgorithms))
+				for _, alg := range mdoc.DeviceAuthAlgorithms {
+					deviceAuth = append(deviceAuth, int(alg))
+				}
+				assert.ElementsMatch(t, deviceAuth, result.MsoMdoc.DeviceAuthAlgValues,
+					"deviceauth_alg_values states what this verifier accepts from a device, not what the issuer signs with")
 			}
 
 			// Check LDPVC and JWTVCJson are nil (not supported yet)
