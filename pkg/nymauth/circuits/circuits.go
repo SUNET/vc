@@ -41,8 +41,19 @@ var ErrNoSuchCircuit = errors.New("nymauth: no allowed circuit implements this p
 // Entry is one resolved allowlist entry: an allowed build, and how to
 // get its bytes.
 type Entry struct {
-	SystemID      string
-	Config        string
+	SystemID string
+	Config   string
+
+	// IssuerAlg and DeviceAlg are the fully-specified algorithm
+	// identifiers this build was built for, resolved: an entry that
+	// named neither carries nymauth.DefaultAlgorithm in both.
+	//
+	// Resolved at construction rather than carried as the operator
+	// wrote them, so everything downstream reads one spelling and an
+	// empty field cannot reach a comparison.
+	IssuerAlg string
+	DeviceAlg string
+
 	HashCircuitID string
 	SigCircuitID  string
 	BlockEncHash  uint32
@@ -57,24 +68,75 @@ type Entry struct {
 	Bytes  int64
 }
 
-// circuitKey is what selects a build: the proof system a presentation
-// states, and the pseudonym configuration this Verifier asked for.
-//
-// Both, because neither alone identifies an artifact. One verifier may
-// allow Longfellow and Vega for the same configuration - that is what
-// lets a wallet choose between them - and the two are different
-// artifacts with different parameters.
-type circuitKey struct {
-	systemID string
-	config   string
+// String names this build the way a log line and an error should read
+// it: the same text as the key it was stored under.
+func (e Entry) String() string {
+	return circuitKey{
+		systemID:  e.SystemID,
+		config:    e.Config,
+		issuerAlg: e.IssuerAlg,
+		deviceAlg: e.DeviceAlg,
+	}.String()
 }
 
-func (k circuitKey) String() string { return k.systemID + " " + k.config }
+// circuitKey is what identifies a build: the proof system a
+// presentation states, the pseudonym configuration this Verifier asked
+// for, and the two signature algorithms the circuit was built for.
+//
+// All four, because no three of them identify an artifact. One
+// verifier may allow Longfellow and Vega for the same configuration -
+// that is what lets a wallet choose between them - and they are
+// different artifacts with different parameters. A P-256 and a P-384
+// build of one system and configuration are likewise different
+// artifacts: the curve is compiled into the circuit's arithmetic, not
+// read from the key it is handed.
+type circuitKey struct {
+	systemID  string
+	config    string
+	issuerAlg string
+	deviceAlg string
+}
+
+// String names a build the way a startup log and an error should read
+// it. The algorithms are included only where they are not the default,
+// so a deployment with none of this configured reads exactly as it did
+// before the fields existed.
+func (k circuitKey) String() string {
+	out := k.systemID + " " + k.config
+	if k.issuerAlg != nymauth.DefaultAlgorithm || k.deviceAlg != nymauth.DefaultAlgorithm {
+		out += " " + k.issuerAlg + "/" + k.deviceAlg
+	}
+	return out
+}
+
+// selector is the part of a key a presentation can actually select on.
+//
+// The device algorithm is NOT in it. A nym_auth presentation states a
+// system_id and the verifier supplies the configuration, and the
+// issuer algorithm follows from the issuer key resolved off the
+// credential's own chain - but nothing in a presentation names the
+// device algorithm, because the device signature is inside the proof
+// and never reaches this process. So two builds that differ only there
+// cannot be told apart at selection time, and NewAllowlist refuses that
+// pair rather than leaving a verifier to pick one.
+type selector struct {
+	systemID  string
+	config    string
+	issuerAlg string
+}
+
+func (s selector) String() string { return s.systemID + " " + s.config + " " + s.issuerAlg }
 
 // Allowlist is the set of builds a Verifier may load, by proof system
 // and configuration.
 type Allowlist struct {
 	byKey map[circuitKey]Entry
+
+	// bySelector is what a presentation resolves through: the three
+	// parts of a key that a presentation and the resolved issuer key
+	// supply between them. Built beside byKey, and NewAllowlist
+	// refuses any allowlist where it would lose an entry.
+	bySelector map[selector]circuitKey
 
 	mu     sync.Mutex
 	loaded map[circuitKey][]byte
@@ -87,7 +149,10 @@ type Allowlist struct {
 // operator would see a refused proof and have no reason to suspect
 // the configuration.
 func NewAllowlist(cfg model.NymAuthCircuits) (*Allowlist, error) {
-	list := &Allowlist{byKey: make(map[circuitKey]Entry, len(cfg.Allow))}
+	list := &Allowlist{
+		byKey:      make(map[circuitKey]Entry, len(cfg.Allow)),
+		bySelector: make(map[selector]circuitKey, len(cfg.Allow)),
+	}
 
 	// The sources, here rather than as a struct tag, so a deployment
 	// with nym_auth off is not stopped by a source nothing will read.
@@ -128,7 +193,25 @@ func NewAllowlist(cfg model.NymAuthCircuits) (*Allowlist, error) {
 			return nil, fmt.Errorf("%s: %q is not a known-offender-matching configuration", where, entry.Config)
 		}
 
-		key := circuitKey{systemID: entry.SystemID, config: entry.Config}
+		issuerAlg, deviceAlg, err := nymauth.CheckAlgorithmPair(entry.IssuerAlg, entry.DeviceAlg)
+		if err != nil {
+			// The algorithms decide which curve's arithmetic the
+			// circuit was built around. An identifier this build does
+			// not implement, a deprecated polymorphic one that names
+			// no curve, or a mixed pair are all artifacts this
+			// verifier has no way to check a proof with - and saying
+			// so at startup is the difference between a configuration
+			// error and a presentation that is refused for no stated
+			// reason.
+			return nil, fmt.Errorf("%s: %w", where, err)
+		}
+
+		key := circuitKey{
+			systemID:  entry.SystemID,
+			config:    entry.Config,
+			issuerAlg: issuerAlg.ID,
+			deviceAlg: deviceAlg.ID,
+		}
 		if _, clash := list.byKey[key]; clash {
 			// Two builds for one system and configuration. Refused
 			// rather than resolved by order: both claim to implement
@@ -139,8 +222,34 @@ func NewAllowlist(cfg model.NymAuthCircuits) (*Allowlist, error) {
 			//
 			// Two entries that differ only in system_id are NOT a
 			// clash - that is a verifier offering both proof systems,
-			// which is the whole reason the key has two parts.
-			return nil, fmt.Errorf("%s: a second circuit is allowed for system %q and configuration %q", where, entry.SystemID, entry.Config)
+			// which is part of why the key has four parts - and nor
+			// are two that differ in the algorithms they were built
+			// for.
+			return nil, fmt.Errorf("%s: a second circuit is allowed for %s", where, key)
+		}
+		if existing, clash := list.bySelector[key.selector()]; clash {
+			// Two builds one presentation could not be told apart by.
+			// They differ in the device algorithm alone, and nothing
+			// in a presentation names it - see selector. Refused
+			// rather than resolved by order, for the same reason a
+			// duplicate key is: a verifier picking by position would
+			// check the device signature against whichever curve the
+			// operator happened to write first.
+			//
+			// UNREACHABLE TODAY, and kept anyway. CheckAlgorithmPair
+			// refuses a mixed pair, so the device algorithm equals
+			// the issuer's on every entry that gets this far, and
+			// the three parts of a selector therefore fix the fourth.
+			// The day a mixed pair becomes verifiable - which is the
+			// open question in
+			// https://github.com/sirosfoundation/go-zk-circuits/issues/48
+			// - this ambiguity returns, and a guard that was deleted
+			// because nothing reached it is one nobody adds back.
+			// TestMixedPairRefusalIsWhatKeepsSelectionUnambiguous
+			// pins the relationship the two checks have.
+			return nil, fmt.Errorf(
+				"%s: this circuit and %s differ only in the device algorithm (%s and %s), which no presentation names, so neither can be selected",
+				where, existing, existing.deviceAlg, key.deviceAlg)
 		}
 
 		// The four circuit parameters are LONGFELLOW'S, not nym_auth's.
@@ -180,6 +289,8 @@ func NewAllowlist(cfg model.NymAuthCircuits) (*Allowlist, error) {
 		list.byKey[key] = Entry{
 			SystemID:      entry.SystemID,
 			Config:        entry.Config,
+			IssuerAlg:     issuerAlg.ID,
+			DeviceAlg:     deviceAlg.ID,
 			HashCircuitID: entry.HashCircuitID,
 			SigCircuitID:  entry.SigCircuitID,
 			BlockEncHash:  entry.BlockEncHash,
@@ -189,8 +300,14 @@ func NewAllowlist(cfg model.NymAuthCircuits) (*Allowlist, error) {
 			SHA256:        entry.ArtifactSHA256,
 			Bytes:         entry.ArtifactBytes,
 		}
+		list.bySelector[key.selector()] = key
 	}
 	return list, nil
+}
+
+// selector is the part of this key a presentation resolves through.
+func (k circuitKey) selector() selector {
+	return selector{systemID: k.systemID, config: k.config, issuerAlg: k.issuerAlg}
 }
 
 // checkCircuitParams applies the per-system rule for the four
@@ -273,24 +390,52 @@ func (a *Allowlist) Preload(ctx context.Context) error {
 		if entry.Path == "" {
 			continue
 		}
-		if _, err := a.Artifact(ctx, key.systemID, key.config); err != nil {
+		if _, err := a.artifact(ctx, key); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Entry returns the allowed build for a proof system and configuration.
-func (a *Allowlist) Entry(systemID, config string) (Entry, error) {
-	entry, ok := a.byKey[circuitKey{systemID: systemID, config: config}]
-	if !ok {
-		return Entry{}, fmt.Errorf("%w: %q %q", ErrNoSuchCircuit, systemID, config)
+// Entry returns the allowed build for a proof system, a pseudonym
+// configuration and the issuer's signature algorithm.
+//
+// issuerAlg comes from the issuer key resolved off the credential's
+// own chain, not from anything the holder sent, and an empty one means
+// nymauth.DefaultAlgorithm - so a caller that has not been taught
+// about algorithms yet resolves the P-256 build, which is every build
+// published so far.
+func (a *Allowlist) Entry(systemID, config, issuerAlg string) (Entry, error) {
+	key, err := a.key(systemID, config, issuerAlg)
+	if err != nil {
+		return Entry{}, err
 	}
-	return entry, nil
+	return a.byKey[key], nil
 }
 
-// Allowed names every allowed build, as "<system_id> <config>", sorted
-// so a startup log reads the same way twice.
+// key resolves what a presentation supplies to the build it selects.
+func (a *Allowlist) key(systemID, config, issuerAlg string) (circuitKey, error) {
+	alg, err := nymauth.ResolveAlgorithm(issuerAlg)
+	if err != nil {
+		// Not ErrNoSuchCircuit: the allowlist was never consulted.
+		// An algorithm this build does not implement is a credential
+		// it cannot verify at all, which is a different answer from
+		// "nothing here implements that", and wrapping it as the
+		// latter would send an operator looking at their allowlist
+		// for a build no entry could name.
+		return circuitKey{}, err
+	}
+	want := selector{systemID: systemID, config: config, issuerAlg: alg.ID}
+	key, ok := a.bySelector[want]
+	if !ok {
+		return circuitKey{}, fmt.Errorf("%w: %s", ErrNoSuchCircuit, want)
+	}
+	return key, nil
+}
+
+// Allowed names every allowed build, as "<system_id> <config>" with
+// the algorithm pair appended where it is not the default, sorted so a
+// startup log reads the same way twice.
 func (a *Allowlist) Allowed() []string {
 	out := make([]string, 0, len(a.byKey))
 	for key := range a.byKey {
@@ -313,12 +458,19 @@ func (a *Allowlist) Allowed() []string {
 // entry - but it refuses with a status code, and an operator reading
 // "bad circuit" has no way to tell a corrupt download from a wrong
 // digest from a stale path.
-func (a *Allowlist) Artifact(ctx context.Context, systemID, config string) ([]byte, error) {
-	entry, err := a.Entry(systemID, config)
+func (a *Allowlist) Artifact(ctx context.Context, systemID, config, issuerAlg string) ([]byte, error) {
+	key, err := a.key(systemID, config, issuerAlg)
 	if err != nil {
 		return nil, err
 	}
-	key := circuitKey{systemID: systemID, config: config}
+	return a.artifact(ctx, key)
+}
+
+// artifact is Artifact with the build already resolved, so Preload -
+// which is iterating the keys themselves - does not resolve each one
+// back through a selector it just came from.
+func (a *Allowlist) artifact(ctx context.Context, key circuitKey) ([]byte, error) {
+	entry := a.byKey[key]
 
 	a.mu.Lock()
 	defer a.mu.Unlock()

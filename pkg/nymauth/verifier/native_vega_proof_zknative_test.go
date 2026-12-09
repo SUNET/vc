@@ -5,6 +5,7 @@ package verifier
 import (
 	"encoding/hex"
 	"encoding/json"
+	"github.com/SUNET/vc/pkg/nymauth"
 	"os"
 	"path/filepath"
 	"testing"
@@ -138,7 +139,7 @@ func TestVegaFixtureChallengeDigestMatchesOurDerivation(t *testing.T) {
 	f := loadVegaFixture(t)
 	v := f.verifiers[0]
 
-	e2, err := MdocE2(v.Origin, v.Nonce, f.docType, nil)
+	e2, err := MdocE2(v.Origin, v.Nonce, f.docType, nil, nymauth.AlgES256)
 	require.NoError(t, err)
 	assert.Equal(t, f.challengeDigest, hex.EncodeToString(e2[:]),
 		"our e2 must be the one the fixture's proof was bound to")

@@ -4,6 +4,7 @@ package verifier
 
 import (
 	"encoding/hex"
+	"github.com/SUNET/vc/pkg/nymauth"
 	"testing"
 
 	"github.com/SUNET/vc/pkg/nymauth/verifier/zknative"
@@ -35,7 +36,7 @@ func TestGoChallengeDerivationMatchesTheLibrary(t *testing.T) {
 
 			goTranscript, err := MdocSessionTranscript(tc.Origin, tc.Nonce, thumbprint)
 			require.NoError(t, err)
-			goDigest, err := MdocChallengeDigest(goTranscript, tc.DocType)
+			goDigest, err := MdocChallengeDigest(goTranscript, tc.DocType, nymauth.AlgES256)
 			require.NoError(t, err)
 
 			cTranscript, cDigest, err := zknative.DeriveChallenge(tc.Origin, tc.Nonce, tc.DocType, thumbprint)
@@ -59,7 +60,7 @@ func TestGoChallengeDigestMatchesTheLibrary(t *testing.T) {
 			transcript, err := hex.DecodeString(tc.SessionTranscriptHex)
 			require.NoError(t, err)
 
-			goDigest, err := MdocChallengeDigest(transcript, tc.DocType)
+			goDigest, err := MdocChallengeDigest(transcript, tc.DocType, nymauth.AlgES256)
 			require.NoError(t, err)
 			cDigest, err := zknative.ChallengeDigest(transcript, tc.DocType)
 			require.NoError(t, err)
@@ -111,14 +112,14 @@ func TestGoAndLibraryRefuseTheSameChallengeInputs(t *testing.T) {
 
 			switch tc.Op {
 			case "derive":
-				_, goErr := MdocE2(tc.Origin, tc.Nonce, tc.DocType, thumbprint)
+				_, goErr := MdocE2(tc.Origin, tc.Nonce, tc.DocType, thumbprint, nymauth.AlgES256)
 				_, _, cErr := zknative.DeriveChallenge(tc.Origin, tc.Nonce, tc.DocType, thumbprint)
 				assert.Error(t, goErr, "this package must refuse it")
 				assert.Error(t, cErr, "the library must refuse it too")
 			case "digest":
 				transcript, err := hex.DecodeString(tc.SessionTranscriptHex)
 				require.NoError(t, err)
-				_, goErr := MdocChallengeDigest(transcript, tc.DocType)
+				_, goErr := MdocChallengeDigest(transcript, tc.DocType, nymauth.AlgES256)
 				_, cErr := zknative.ChallengeDigest(transcript, tc.DocType)
 				assert.Error(t, goErr, "this package must refuse it")
 				assert.Error(t, cErr, "the library must refuse it too")
