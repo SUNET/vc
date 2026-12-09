@@ -3,6 +3,8 @@ package apiv1
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,4 +208,94 @@ func TestDeviceAuthAlgValuesDoNotFollowTheIssuerKey(t *testing.T) {
 	assert.Contains(t, formats.MsoMdoc.DeviceAuthAlgValues, int(mdoc.AlgorithmES256),
 		"a P-384 issuer still accepts a device holding an ES256 key")
 	assert.Contains(t, formats.MsoMdoc.DeviceAuthAlgValues, int(mdoc.AlgorithmES384))
+}
+
+// blockingJWKSClient holds every JWKS call open until the test releases it,
+// so a cold cache stays cold while more callers arrive. Only JWKS is
+// implemented: a nil-panic on anything else is a louder failure than a zero
+// value.
+type blockingJWKSClient struct {
+	apiv1_issuer.IssuerServiceClient
+	calls       atomic.Int64
+	entered     chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+// releaseAll lets every held call return. Safe to call twice, so a test can
+// release at the point it means to and still clean up if it failed first.
+func (b *blockingJWKSClient) releaseAll() {
+	b.releaseOnce.Do(func() { close(b.release) })
+}
+
+func (b *blockingJWKSClient) JWKS(_ context.Context, _ *apiv1_issuer.Empty, _ ...grpc.CallOption) (*apiv1_issuer.JwksReply, error) {
+	b.calls.Add(1)
+	b.entered <- struct{}{}
+	<-b.release
+	return &apiv1_issuer.JwksReply{Jwks: &apiv1_issuer.Keys{
+		Keys: []*apiv1_issuer.Jwk{{Alg: "ES384", Kty: "EC", Crv: "P-384"}},
+	}}, nil
+}
+
+// TestCredentialSigningAlgsFromIssuer_OneLookupPerBurst is what a restart
+// looks like: the cache is cold, and every metadata request in flight wants
+// the same answer. They share one JWKS call rather than each making their
+// own.
+func TestCredentialSigningAlgsFromIssuer_OneLookupPerBurst(t *testing.T) {
+	issuer := &blockingJWKSClient{
+		entered: make(chan struct{}, 16),
+		release: make(chan struct{}),
+	}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	const callers = 10
+	answers := make(chan []string, callers)
+	for range callers {
+		go func() { answers <- c.credentialSigningAlgsFromIssuer(context.Background()) }()
+	}
+
+	// One caller is inside the RPC, so the cache cannot have been filled
+	// yet; any caller that has not coalesced is about to call too.
+	<-issuer.entered
+	issuer.releaseAll()
+
+	for range callers {
+		assert.Equal(t, []string{"ES384"}, <-answers, "every caller gets the resolved algorithm")
+	}
+	assert.Equal(t, int64(1), issuer.calls.Load(), "a burst of metadata requests is one JWKS call at the issuer")
+}
+
+// TestCredentialSigningAlgsFromIssuer_CallerCanGiveUp keeps the wait the
+// caller's own: a request whose context is gone stops waiting and publishes
+// the configured default, without taking the shared lookup down with it.
+func TestCredentialSigningAlgsFromIssuer_CallerCanGiveUp(t *testing.T) {
+	issuer := &blockingJWKSClient{
+		entered: make(chan struct{}, 16),
+		release: make(chan struct{}),
+	}
+	c := signingAlgTestClient(t, issuer, nil)
+
+	t.Cleanup(issuer.releaseAll)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	gaveUp := make(chan []string, 1)
+	go func() { gaveUp <- c.credentialSigningAlgsFromIssuer(ctx) }()
+
+	<-issuer.entered
+	cancel()
+	select {
+	case got := <-gaveUp:
+		assert.Nil(t, got, "a caller that gave up publishes the configured default")
+	case <-time.After(2 * time.Second):
+		t.Fatal("a caller whose context is gone kept waiting for the JWKS lookup")
+	}
+
+	// The lookup it started was not cancelled with it: it finishes and
+	// fills the cache, so the next caller reads the resolved answer.
+	issuer.releaseAll()
+	assert.Eventually(t, func() bool {
+		algs, ok := c.credentialSigningAlgs.fresh()
+		return ok && len(algs) == 1 && algs[0] == "ES384"
+	}, 2*time.Second, 10*time.Millisecond, "the shared lookup survived the caller that started it")
+	assert.Equal(t, int64(1), issuer.calls.Load())
 }

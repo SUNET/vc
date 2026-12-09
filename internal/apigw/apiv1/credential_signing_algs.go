@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/SUNET/vc/internal/gen/issuer/apiv1_issuer"
 	"github.com/SUNET/vc/pkg/model"
 	"github.com/SUNET/vc/pkg/openid4vci"
@@ -52,18 +54,60 @@ type credentialSigningAlgCache struct {
 	mu       sync.Mutex
 	algs     []string
 	resolved time.Time
+
+	// group gives concurrent callers one JWKS lookup between them. The
+	// cache is cold for as long as the first lookup is in flight, so
+	// without this a burst of metadata requests - which is what a restart
+	// or a TTL expiry produces - becomes the same burst of RPCs at the
+	// issuer.
+	group singleflight.Group
+}
+
+// credentialSigningAlgGroupKey names the single resolution this cache
+// shares. There is one per Client, so one key.
+const credentialSigningAlgGroupKey = "jwks"
+
+// fresh returns the cached algorithms while they are inside the TTL.
+func (cache *credentialSigningAlgCache) fresh() ([]string, bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if len(cache.algs) > 0 && time.Since(cache.resolved) < credentialSigningAlgTTL {
+		return cache.algs, true
+	}
+	return nil, false
 }
 
 func (c *Client) credentialSigningAlgsFromIssuer(ctx context.Context) []string {
 	cache := &c.credentialSigningAlgs
 
-	cache.mu.Lock()
-	if len(cache.algs) > 0 && time.Since(cache.resolved) < credentialSigningAlgTTL {
-		algs := cache.algs
-		cache.mu.Unlock()
+	if algs, ok := cache.fresh(); ok {
 		return algs
 	}
-	cache.mu.Unlock()
+
+	// The lookup outlives the request that started it, so a caller giving
+	// up does not cancel the answer every other caller is waiting for. Its
+	// own deadline is credentialSigningAlgTimeout, set below.
+	shared := cache.group.DoChan(credentialSigningAlgGroupKey, func() (any, error) {
+		return c.resolveCredentialSigningAlgs(context.WithoutCancel(ctx)), nil
+	})
+
+	select {
+	case <-ctx.Done():
+		// This request is gone; the shared lookup carries on for the
+		// others, and its result reaches the cache. Publishing the
+		// configured default here is what a failed lookup does too.
+		return nil
+	case result := <-shared:
+		algs, _ := result.Val.([]string)
+		return algs
+	}
+}
+
+// resolveCredentialSigningAlgs reads the issuer's JWKS and, on success,
+// stores what it found. It is what the singleflight group runs, so exactly
+// one call to it is in flight at a time.
+func (c *Client) resolveCredentialSigningAlgs(ctx context.Context) []string {
+	cache := &c.credentialSigningAlgs
 
 	grpcCtx, cancel := context.WithTimeout(ctx, credentialSigningAlgTimeout)
 	defer cancel()
