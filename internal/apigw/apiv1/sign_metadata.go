@@ -2,6 +2,8 @@ package apiv1
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +16,9 @@ import (
 )
 
 const (
-	// Cache keys for signed metadata
+	// Cache key prefixes for signed metadata. The key a document is actually
+	// stored under is this prefix and a digest of the document - see
+	// signedMetadataCacheKey.
 	signedMetadataKeyVCI    = "vci"
 	signedMetadataKeyOAuth2 = "oauth2"
 
@@ -59,10 +63,33 @@ func (c *Client) signMetadataViaIssuer(ctx context.Context, metadata any, metada
 	return reply.GetSignedMetadata(), nil
 }
 
+// signedMetadataCacheKey binds a cached signature to the exact document it
+// attests, so a signed copy of an earlier document is never served beside a
+// newer unsigned one. The published VCI document is not fixed for the
+// lifetime of the process: where the deployment states no
+// credential_signing_alg_values_supported, the algorithms resolve from the
+// issuer's own key the first time its JWKS answers, and a deployment that
+// rotates that key resolves them again - see credential_signing_algs.go. A
+// document that changes lands on a new key, which misses and is signed on
+// the spot, instead of reading the previous document's signature.
+//
+// A document that fails to marshal is signed under the bare prefix; the
+// signing call marshals it too and reports the error from there.
+func signedMetadataCacheKey(prefix string, metadata any) string {
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return prefix
+	}
+	digest := sha256.Sum256(encoded)
+	return prefix + ":" + hex.EncodeToString(digest[:])
+}
+
 // getOrSignMetadata returns cached signed metadata on hit, or signs via the
 // issuer gRPC on cache miss and stores the result. Freshness is provided by
 // the background ticker (StartSignedMetadataRefresher), not by this function.
-func (c *Client) getOrSignMetadata(ctx context.Context, cacheKey string, metadata any, typ string, issuer string) (string, error) {
+func (c *Client) getOrSignMetadata(ctx context.Context, keyPrefix string, metadata any, typ string, issuer string) (string, error) {
+	cacheKey := signedMetadataCacheKey(keyPrefix, metadata)
+
 	// Try cache first
 	if cached, ok := c.cacheService.SignedMetadata.Get(ctx, cacheKey); ok {
 		return cached, nil
@@ -167,7 +194,7 @@ func (c *Client) refreshSignedMetadata(ctx context.Context) (cached int) {
 			c.log.Error(err, "failed to refresh VCI signed metadata")
 		}
 	} else {
-		c.cacheService.SignedMetadata.Set(ctx, signedMetadataKeyVCI, vci)
+		c.cacheService.SignedMetadata.Set(ctx, signedMetadataCacheKey(signedMetadataKeyVCI, published), vci)
 		cached++
 	}
 
@@ -181,7 +208,7 @@ func (c *Client) refreshSignedMetadata(ctx context.Context) (cached int) {
 			c.log.Error(err, "failed to refresh OAuth2 signed metadata")
 		}
 	} else {
-		c.cacheService.SignedMetadata.Set(ctx, signedMetadataKeyOAuth2, oauth2Signed)
+		c.cacheService.SignedMetadata.Set(ctx, signedMetadataCacheKey(signedMetadataKeyOAuth2, c.oauth2Metadata), oauth2Signed)
 		cached++
 	}
 
