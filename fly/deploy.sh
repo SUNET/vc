@@ -177,11 +177,44 @@ make_temp_dir() {
 
 on_exit() {
     settle_secrets_candidate
+    release_secrets_lock
     if ((${#temp_dirs[@]} > 0)); then
         rm -rf -- "${temp_dirs[@]}"
     fi
 }
 trap on_exit EXIT
+
+# The lock one run holds over the secrets file, so a second run does not read
+# the same file, decide what to add to it, and rename its own candidate over
+# what the first recorded.
+secrets_lock=""
+
+# Takes the lock over secrets file $1 for the rest of the run, and stops when
+# another run holds it.
+#
+# require_settled_candidate alone does not serialise two runs: both can find no
+# candidate waiting, and each then builds its next content from the file as it
+# was when it read it. The second rename drops what the first recorded - with
+# that value already at Fly, and the local copy that named it gone. So the lock
+# is taken before those checks and held through provisioning and reconciliation.
+#
+# A directory rather than flock: mkdir is atomic wherever this script runs, and
+# macOS ships no flock. A path that does not resolve is locked as written, which
+# is the first launch of a profile whose secrets file does not exist yet.
+hold_secrets_lock() {
+    local _file="$1" _target
+    _target="$(readlink -f "$_file" 2>/dev/null)" || _target="$_file"
+    if ! mkdir "$_target.lock" 2>/dev/null; then
+        die "$_target.lock exists: another deploy.sh run is provisioning this profile. Remove that directory if no run is in progress."
+    fi
+    secrets_lock="$_target.lock"
+}
+
+# Exit gives the lock back.
+release_secrets_lock() {
+    [[ -z "$secrets_lock" ]] || rmdir "$secrets_lock" 2>/dev/null || true
+    secrets_lock=""
+}
 
 # Creates the candidate for secrets file $1. Its purpose $2 is the Fly app it
 # provisions, or reconcile. Returns 1 when the directory refuses it.
@@ -370,6 +403,7 @@ cmd_launch() {
     oidc_app="$(app_name "oidc")"
     local mongo_candidate_holds="the MongoDB URI for $mongo_app"
     local oidc_candidate_holds="the OIDC client_secret for $oidc_app"
+    hold_secrets_lock "$secrets_file"
     require_settled_candidate "$secrets_file" "$mongo_app" MONGO_INITDB_ROOT_PASSWORD "$mongo_candidate_holds"
     require_settled_candidate "$secrets_file" "$oidc_app" APIGW_OIDC_CLIENT_SECRET "$oidc_candidate_holds"
 

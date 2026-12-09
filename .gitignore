@@ -75,3 +75,7 @@ secrets.yaml
 # secrets. It sits beside the file a symlink resolves to, whatever that file's
 # name: <target>.candidate.<purpose>.<random>.
 *.candidate.*.??????
+
+# The lock one fly/deploy.sh run holds over the secrets file for the length of
+# the run. It sits beside the same file, as <target>.lock.
+*.yaml.lock
