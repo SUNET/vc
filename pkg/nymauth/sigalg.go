@@ -1,8 +1,12 @@
 package nymauth
 
 import (
+	"crypto"
 	"crypto/elliptic"
+	_ "crypto/sha256"
+	_ "crypto/sha512"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -58,6 +62,16 @@ type SignatureAlgorithm struct {
 	// encoded.
 	CoordinateBytes int
 
+	// Hash is the digest this algorithm signs over, which for the
+	// fully-specified P-curve algorithms follows the curve.
+	//
+	// It is what a device signature's prehash is, so it is also what
+	// a circuit's challenge would have to be for a build on this
+	// algorithm. The nym_auth circuits take a 32-byte e2, so today
+	// only SHA-256 fits - see MdocChallengeDigest, which refuses the
+	// rest rather than hand back a digest no prover computed.
+	Hash crypto.Hash
+
 	// COSEProtected is the serialised COSE protected header a device
 	// signature over this algorithm carries on the wire, which is what
 	// goes into the Sig_structure the circuit's challenge is derived
@@ -93,9 +107,9 @@ type SignatureAlgorithm struct {
 // {1: -35} is a1 01 38 22 and {1: -36} is a1 01 38 23. See the field's
 // own documentation for why these are the deprecated values.
 var algorithms = map[string]SignatureAlgorithm{
-	AlgES256: {ID: AlgES256, Curve: elliptic.P256(), CoordinateBytes: 32, COSEProtected: []byte{0xa1, 0x01, 0x26}},
-	AlgES384: {ID: AlgES384, Curve: elliptic.P384(), CoordinateBytes: 48, COSEProtected: []byte{0xa1, 0x01, 0x38, 0x22}},
-	AlgES512: {ID: AlgES512, Curve: elliptic.P521(), CoordinateBytes: 66, COSEProtected: []byte{0xa1, 0x01, 0x38, 0x23}},
+	AlgES256: {ID: AlgES256, Curve: elliptic.P256(), CoordinateBytes: 32, Hash: crypto.SHA256, COSEProtected: []byte{0xa1, 0x01, 0x26}},
+	AlgES384: {ID: AlgES384, Curve: elliptic.P384(), CoordinateBytes: 48, Hash: crypto.SHA384, COSEProtected: []byte{0xa1, 0x01, 0x38, 0x22}},
+	AlgES512: {ID: AlgES512, Curve: elliptic.P521(), CoordinateBytes: 66, Hash: crypto.SHA512, COSEProtected: []byte{0xa1, 0x01, 0x38, 0x23}},
 }
 
 // deprecatedAlgorithms are the polymorphic identifiers RFC 9864
@@ -138,6 +152,13 @@ func ResolveAlgorithm(id string) (SignatureAlgorithm, error) {
 		id = DefaultAlgorithm
 	}
 	if alg, ok := algorithms[id]; ok {
+		// A copy of the header bytes, not the table's own slice. The
+		// struct goes out by value but the slice header does not, so
+		// a caller that wrote through it would change the protected
+		// header every later challenge is built from - and a wrong
+		// header is a challenge no prover computed, which surfaces
+		// as unrelated proofs failing to verify.
+		alg.COSEProtected = slices.Clone(alg.COSEProtected)
 		return alg, nil
 	}
 	if replacement, ok := deprecatedAlgorithms[id]; ok {
@@ -191,8 +212,10 @@ func AlgorithmForCurve(curve elliptic.Curve) (SignatureAlgorithm, error) {
 		return SignatureAlgorithm{}, fmt.Errorf("nymauth: the key names no curve")
 	}
 	for _, id := range Algorithms() {
-		if alg := algorithms[id]; alg.Curve == curve {
-			return alg, nil
+		if algorithms[id].Curve == curve {
+			// Through ResolveAlgorithm, so this cannot be the one
+			// lookup that hands out the table's own header slice.
+			return ResolveAlgorithm(id)
 		}
 	}
 	return SignatureAlgorithm{}, fmt.Errorf(

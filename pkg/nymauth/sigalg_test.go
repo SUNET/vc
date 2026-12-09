@@ -1,7 +1,9 @@
 package nymauth
 
 import (
+	"crypto"
 	"crypto/elliptic"
+	"slices"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -137,4 +139,50 @@ func TestAlgorithmForCurve(t *testing.T) {
 	_, err = AlgorithmForCurve(elliptic.P224())
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "P-224")
+}
+
+// A lookup hands back its OWN header bytes, not the table's.
+//
+// The struct goes out by value but a slice header does not, so a
+// caller that wrote through COSEProtected would change the protected
+// header every later challenge is built from. That is not a crash:
+// it is a wrong header, which makes a challenge no prover computed,
+// and unrelated proofs start failing to verify with nothing pointing
+// here.
+func TestLookupsDoNotShareTheirHeaderBytes(t *testing.T) {
+	first, err := ResolveAlgorithm(AlgES256)
+	require.NoError(t, err)
+	want := slices.Clone(first.COSEProtected)
+
+	first.COSEProtected[len(first.COSEProtected)-1] = 0xff
+
+	second, err := ResolveAlgorithm(AlgES256)
+	require.NoError(t, err)
+	assert.Equal(t, want, second.COSEProtected, "ResolveAlgorithm handed out the table's own slice")
+
+	// AlgorithmForCurve is the other way in, and must not be the one
+	// lookup that shares.
+	byCurve, err := AlgorithmForCurve(elliptic.P256())
+	require.NoError(t, err)
+	assert.Equal(t, want, byCurve.COSEProtected, "AlgorithmForCurve handed out the table's own slice")
+
+	byCurve.COSEProtected[0] = 0xff
+	again, err := ResolveAlgorithm(AlgES256)
+	require.NoError(t, err)
+	assert.Equal(t, want, again.COSEProtected)
+}
+
+// The hash follows the curve, which is what makes a device
+// signature's prehash decidable from the identifier alone.
+func TestHashFollowsTheCurve(t *testing.T) {
+	for id, want := range map[string]crypto.Hash{
+		AlgES256: crypto.SHA256,
+		AlgES384: crypto.SHA384,
+		AlgES512: crypto.SHA512,
+	} {
+		alg, err := ResolveAlgorithm(id)
+		require.NoError(t, err)
+		assert.Equal(t, want, alg.Hash, id)
+		assert.True(t, alg.Hash.Available(), "%s's hash must be linked in", id)
+	}
 }

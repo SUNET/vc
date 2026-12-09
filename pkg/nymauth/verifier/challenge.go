@@ -14,6 +14,7 @@
 package verifier
 
 import (
+	"crypto"
 	"crypto/sha256"
 	"fmt"
 
@@ -147,7 +148,33 @@ func MdocChallenge(sessionTranscript []byte, docType, deviceAlg string) ([]byte,
 }
 
 // MdocChallengeDigest is SHA-256 of MdocChallenge: the circuits' e2.
+//
+// SHA-256 ONLY, and it refuses a device algorithm that signs over
+// anything else.
+//
+// e2 is the digest the device signature is made over, so for an
+// ESP384 build it would have to be SHA-384 - 48 bytes. Nothing here
+// can carry that: e2 is [32]byte through Request, NativeRequest, the
+// Backend interface and the C ABI alike. Returning a SHA-256 digest
+// for an ESP384 device would be a value no prover computed, and the
+// proof would fail with nothing pointing at the hash.
+//
+// The guard in Native is not enough on its own. It sees only requests
+// flattened for the Longfellow ABI, while Request.E2 and any direct
+// caller reach this derivation without passing through it - which is
+// how accepting ESP384 for the protected header alone turned into a
+// path that looked supported and was not.
 func MdocChallengeDigest(sessionTranscript []byte, docType, deviceAlg string) ([32]byte, error) {
+	alg, err := nymauth.ResolveAlgorithm(deviceAlg)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if alg.Hash != crypto.SHA256 {
+		return [32]byte{}, fmt.Errorf(
+			"nymauth: a %s device signature is made over %s, and the circuits' e2 is a 32-byte SHA-256 digest; this build has no circuit for it",
+			alg.ID, alg.Hash)
+	}
+
 	message, err := MdocChallenge(sessionTranscript, docType, deviceAlg)
 	if err != nil {
 		return [32]byte{}, err

@@ -101,6 +101,16 @@ func (r Request) Native() (NativeRequest, error) {
 		// would report a 48-byte P-384 coordinate as "too wide" and
 		// leave an operator looking at a key rather than at the entry
 		// that selected this library.
+		//
+		// Check above already refuses every algorithm this build has
+		// no circuit for, because MdocChallengeDigest cannot produce
+		// an e2 for a device that signs over anything but SHA-256 -
+		// so today nothing reaches this line. It stays because the
+		// two guard different things: that one is about the DIGEST
+		// the circuits take, this one about the COORDINATE WIDTH
+		// this ABI declares, and an algorithm that hashes to 32
+		// bytes on a wider curve would pass the first and have to be
+		// caught by the second.
 		return NativeRequest{}, fmt.Errorf(
 			"nymauth: this circuit library's C ABI carries a %d-byte coordinate, which is %s; the selected circuit is built for %s",
 			coordinateBytes, abiAlgorithm, issuerAlg.ID)
