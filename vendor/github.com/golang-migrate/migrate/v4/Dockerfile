@@ -15,7 +15,7 @@ COPY . ./
 
 RUN make build-docker
 
-FROM alpine:3.24
+FROM alpine:3.25.0
 
 RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates
