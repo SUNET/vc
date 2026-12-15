@@ -6,7 +6,6 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/sha512"
 	"testing"
 
 	"github.com/SUNET/vc/pkg/pki"
@@ -68,8 +67,9 @@ func TestPKCS11Signer_RSASignatureVerifiesWithAStandardVerifier(t *testing.T) {
 		"the signature covers a double hash, which is the bug this test exists for")
 
 	// A different payload must not verify, so the check above cannot pass
-	// for a signer that ignores its input.
-	otherDigest := sha512.Sum384([]byte("a different payload"))
+	// for a signer that ignores its input. Same hash as the signature, or
+	// the rejection would only prove that SHA-384 is not SHA-256.
+	otherDigest := sha256.Sum256([]byte("a different payload"))
 	require.Error(t,
-		rsa.VerifyPKCS1v15(public, crypto.SHA384, otherDigest[:], sig))
+		rsa.VerifyPKCS1v15(public, crypto.SHA256, otherDigest[:], sig))
 }
