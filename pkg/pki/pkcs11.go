@@ -264,6 +264,23 @@ func (s *PKCS11Signer) Sign(ctx context.Context, data []byte) ([]byte, error) {
 	h.Write(data)
 	hashed := h.Sum(nil)
 
+	// CKM_RSA_PKCS pads and nothing else, so the DigestInfo has to be built
+	// here - see pkcs11_rsa_digestinfo.go, and keyloader_pkcs11.go, which
+	// already signs this way.
+	//
+	// This used to hand the bare digest to CKM_SHA256_RSA_PKCS, a mechanism
+	// that hashes its own input: the token signed SHA-256 of the digest, so
+	// every RSA signature was made over a double hash and no RS256/384/512
+	// verifier anywhere would accept one. EC was unaffected - CKM_ECDSA
+	// signs the digest it is given.
+	if s.keyType == pkcs11.CKK_RSA {
+		wrapped, err := pkcs1v15DigestInfo(hashed, hash)
+		if err != nil {
+			return nil, fmt.Errorf("wrapping the digest for CKM_RSA_PKCS: %w", err)
+		}
+		hashed = wrapped
+	}
+
 	// Sign with HSM
 	if err := s.ctx.SignInit(s.session, []*pkcs11.Mechanism{mechanism}, s.privateKey); err != nil {
 		return nil, fmt.Errorf("failed to init sign: %w", err)
@@ -309,14 +326,18 @@ func (s *PKCS11Signer) Close() error {
 }
 
 // rsaMechanism returns the PKCS#11 mechanism for RSA signing.
+//
+// CKM_RSA_PKCS for every size, never the CKM_SHA*_RSA_PKCS variants: those
+// hash their input themselves, and Sign has already hashed. The DigestInfo
+// the padding-only mechanism needs is built in Sign.
 func (s *PKCS11Signer) rsaMechanism() (*pkcs11.Mechanism, crypto.Hash) {
 	switch s.algorithm {
 	case "RS384":
-		return pkcs11.NewMechanism(pkcs11.CKM_SHA384_RSA_PKCS, nil), crypto.SHA384
+		return pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil), crypto.SHA384
 	case "RS512":
-		return pkcs11.NewMechanism(pkcs11.CKM_SHA512_RSA_PKCS, nil), crypto.SHA512
+		return pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil), crypto.SHA512
 	default:
-		return pkcs11.NewMechanism(pkcs11.CKM_SHA256_RSA_PKCS, nil), crypto.SHA256
+		return pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil), crypto.SHA256
 	}
 }
 
